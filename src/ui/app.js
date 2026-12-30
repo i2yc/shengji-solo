@@ -39,7 +39,71 @@ let selectedIds = new Set();
 let statusText = "";
 let errorTimer = null;
 let runToken = 0;
-let displayedTrickPlays = null; // Holds completed trick briefly before clearing
+let displayedTrickPlays = null; // Completed trick remains until the player continues
+let pendingContinue = null;
+const BOT_PLAY_DELAY = 800;
+
+function canContinueDirectly() {
+  return state.phase === "playing" && state.hand && state.hand.currentTurn === 0 &&
+    state.hand.currentTrick.length === 0;
+}
+
+function isPlayerTurn() {
+  return state.phase === "playing" && state.hand && state.hand.currentTurn === 0 &&
+    (!displayedTrickPlays || canContinueDirectly());
+}
+
+function cancelPendingContinue() {
+  if (pendingContinue) {
+    const pending = pendingContinue;
+    pendingContinue = null;
+    pending.resolve(false);
+  }
+}
+
+function waitForContinue(token) {
+  cancelPendingContinue();
+  displayedTrickPlays = state.hand.lastTrick.plays;
+  state.awaitingTrickContinue = true;
+  saveState();
+  const promise = new Promise((resolve) => {
+    pendingContinue = { token, resolve };
+  });
+  renderAll();
+  return promise;
+}
+
+function continueTrick() {
+  if (!pendingContinue || pendingContinue.token !== runToken) return;
+  const pending = pendingContinue;
+  pendingContinue = null;
+  displayedTrickPlays = null;
+  state.awaitingTrickContinue = false;
+  saveState();
+  pending.resolve(true);
+}
+
+async function reviewCompletedTrick(token) {
+  const continued = await waitForContinue(token);
+  if (!continued || token !== runToken) return false;
+  if (state.phase === "hand_summary" || state.phase === "match_over") {
+    renderAll();
+    openHandSummaryModal();
+    return false;
+  }
+  return true;
+}
+
+function completedTrickStatus() {
+  const trick = state.hand.lastTrick;
+  const trumpedTag = trick.trumped ? t(lang, "statusTrumpedTag") : "";
+  const ptsTag = trick.points > 0 ? t(lang, "statusPtsTag", { pts: trick.points }) : "";
+  return t(lang, "statusTrickWin", {
+    seat: seatName(trick.winnerSeat),
+    trumped: trumpedTag,
+    pts: ptsTag,
+  });
+}
 
 // DOM refs
 const el = (id) => document.getElementById(id);
@@ -235,21 +299,50 @@ function renderAll() {
 
     const seatWrap = el(`seat${s}`);
     if (seatWrap) {
-      seatWrap.classList.toggle("is-turn", state.phase === "playing" && h.currentTurn === s);
+      seatWrap.classList.toggle("is-turn", !displayedTrickPlays && state.phase === "playing" && h.currentTurn === s);
+      seatWrap.classList.toggle("is-winner", !!displayedTrickPlays && h.lastTrick.winnerSeat === s);
     }
   }
 
   // Trick slots
   const activePlays = displayedTrickPlays || h.currentTrick;
   for (let s = 0; s < 4; s++) {
-    const slot = el(`slot${s}`);
+    const slot = el("slot" + s);
     slot.innerHTML = "";
+    const winner = !!displayedTrickPlays && h.lastTrick.winnerSeat === s;
+    slot.classList.toggle("winning-slot", winner);
     const entry = activePlays.find((p) => p.seat === s);
     if (entry) {
+      const cards = document.createElement("div");
+      cards.className = "played-cards";
+      const maxWidth = (s === 1 || s === 3) ? (Math.min(window.innerWidth, 560) * 0.31 - 14) : Math.min(window.innerWidth, 560) - 40;
+      const visible = entry.cards.length > 1 ? Math.min(22, Math.max(3, (maxWidth - 36) / (entry.cards.length - 1))) : 36;
       for (const c of entry.cards) {
-        slot.appendChild(renderMiniCard(c, h.levelRank, h.trumpSuit));
+        const card = renderMiniCard(c, h.levelRank, h.trumpSuit);
+        card.style.setProperty("--played-margin", Math.min(0, visible - 36) + "px");
+        cards.appendChild(card);
+      }
+      slot.appendChild(cards);
+      if (winner) {
+        const label = document.createElement("span");
+        label.className = "winner-label";
+        label.textContent = lang === "zh" ? "★ 赢" : "★ Won";
+        slot.appendChild(label);
       }
     }
+  }
+
+  document.querySelector(".south-info").classList.toggle(
+    "is-winner", !!displayedTrickPlays && h.lastTrick.winnerSeat === 0
+  );
+  el("tableArea").classList.toggle("awaiting-continue", !!displayedTrickPlays);
+  el("continueControls").classList.toggle("hidden", !displayedTrickPlays);
+  if (displayedTrickPlays) {
+    statusText = completedTrickStatus();
+    el("btnContinue").textContent = lang === "zh" ? "继续" : "Continue";
+    el("continueHint").textContent = lang === "zh"
+      ? (canContinueDirectly() ? "点击继续，或直接出牌" : "点击继续")
+      : (canContinueDirectly() ? "Tap to continue, or lead now" : "Tap to continue");
   }
 
   // Status banner
@@ -314,7 +407,7 @@ function renderActionButtons() {
     return;
   }
 
-  if (state.phase === "playing" && h.currentTurn === 0 && !displayedTrickPlays) {
+  if (isPlayerTurn()) {
     const clearBtn = document.createElement("button");
     clearBtn.type = "button";
     clearBtn.className = "act-btn";
@@ -395,6 +488,8 @@ function renderPlayerHand() {
 
 async function beginNewHand() {
   const token = ++runToken;
+  cancelPendingContinue();
+  state.awaitingTrickContinue = false;
   selectedIds.clear();
   displayedTrickPlays = null;
   clearError();
@@ -532,7 +627,7 @@ function onToggleCard(cardId) {
     renderAll();
     return;
   }
-  if (state.phase === "playing" && h.currentTurn === 0 && !displayedTrickPlays) {
+  if (isPlayerTurn()) {
     if (selectedIds.has(cardId)) selectedIds.delete(cardId);
     else selectedIds.add(cardId);
     clearError();
@@ -565,7 +660,7 @@ function onHint() {
 
 async function onPlayerPlay() {
   const h = state.hand;
-  if (!h || state.phase !== "playing" || h.currentTurn !== 0 || displayedTrickPlays) return;
+  if (!h || !isPlayerTurn()) return;
   const chosen = h.hands[0].filter((c) => selectedIds.has(c.id));
   const res = executePlay(state, 0, chosen);
   if (!res.ok) {
@@ -576,47 +671,21 @@ async function onPlayerPlay() {
   }
   selectedIds.clear();
   clearError();
+  cancelPendingContinue();
+  displayedTrickPlays = null;
+  state.awaitingTrickContinue = false;
   const token = ++runToken;
   await handlePostPlay(res, token);
 }
 
 async function handlePostPlay(res, token) {
   if (token !== runToken) return;
-  if (res.throwFailed) {
-    setStatus(
-      t(lang, "statusThrowFailed", {
-        seat: seatName(res.playEntry.seat),
-        cards: formatCardsInline(res.playEntry.cards, lang),
-      })
-    );
-  }
-
   if (res.trickComplete) {
-    displayedTrickPlays = res.completedTrick.plays;
-    const trumpedTag = res.completedTrick.trumped ? t(lang, "statusTrumpedTag") : "";
-    const ptsTag = res.completedTrick.points > 0 ? t(lang, "statusPtsTag", { pts: res.completedTrick.points }) : "";
-    setStatus(
-      t(lang, "statusTrickWin", {
-        seat: seatName(res.completedTrick.winnerSeat),
-        trumped: trumpedTag,
-        pts: ptsTag,
-      })
-    );
-    renderAll();
-    saveState();
-    await delay(1050);
-    if (token !== runToken) return;
-    displayedTrickPlays = null;
-
-    if (res.handComplete) {
-      renderAll();
-      openHandSummaryModal();
-      return;
-    }
+    const continued = await reviewCompletedTrick(token);
+    if (!continued || token !== runToken) return;
   } else {
     saveState();
   }
-
   await advanceTurnLoop(token);
 }
 
@@ -638,54 +707,34 @@ async function advanceTurnLoop(token) {
 
     setStatus(t(lang, "statusBotTurn", { seat: seatName(turn) }));
     renderAll();
-    await delay(420);
+    await delay(BOT_PLAY_DELAY);
     if (token !== runToken) return;
 
     const diff = getSeatDifficulty(state.settings, turn);
     const cards = choosePlay(state, turn, diff);
     const res = executePlay(state, turn, cards);
     if (!res.ok) {
-      // Defensive fallback (should never happen)
       console.error("Unexpected bot play error:", res);
       return;
     }
 
+    const played = formatCardsInline(res.playEntry.cards, lang);
     if (res.throwFailed) {
-      setStatus(
-        t(lang, "statusThrowFailed", {
-          seat: seatName(turn),
-          cards: formatCardsInline(res.playEntry.cards, lang),
-        })
-      );
-      renderAll();
-      await delay(700);
+      setStatus(t(lang, "statusThrowFailed", { seat: seatName(turn), cards: played }));
+    } else if (!res.trickComplete) {
+      setStatus(lang === "zh" ? seatName(turn) + " 出了 " + played : seatName(turn) + " played " + played);
+    }
+    renderAll();
+    saveState();
+
+    if (res.throwFailed) {
+      await delay(1000);
       if (token !== runToken) return;
     }
 
     if (res.trickComplete) {
-      displayedTrickPlays = res.completedTrick.plays;
-      const trumpedTag = res.completedTrick.trumped ? t(lang, "statusTrumpedTag") : "";
-      const ptsTag = res.completedTrick.points > 0 ? t(lang, "statusPtsTag", { pts: res.completedTrick.points }) : "";
-      setStatus(
-        t(lang, "statusTrickWin", {
-          seat: seatName(res.completedTrick.winnerSeat),
-          trumped: trumpedTag,
-          pts: ptsTag,
-        })
-      );
-      renderAll();
-      saveState();
-      await delay(1050);
-      if (token !== runToken) return;
-      displayedTrickPlays = null;
-
-      if (res.handComplete) {
-        renderAll();
-        openHandSummaryModal();
-        return;
-      }
-    } else {
-      saveState();
+      const continued = await reviewCompletedTrick(token);
+      if (!continued) return;
     }
   }
 }
@@ -843,6 +892,7 @@ function openSettingsModal() {
   resetBtn.textContent = t(lang, "settingsResetMatch");
   resetBtn.addEventListener("click", () => {
     runToken++;
+    cancelPendingContinue();
     clearSavedState();
     const keepSettings = { ...state.settings };
     state = createMatchState(keepSettings);
@@ -959,6 +1009,11 @@ el("btnLang").addEventListener("click", () => {
 });
 
 el("btnLastTrick").addEventListener("click", openLastTrickModal);
+el("tableArea").addEventListener("click", (event) => {
+  if (event.target === el("tableArea") || el("feltGrid").contains(event.target)) {
+    if (el("modalBackdrop").classList.contains("hidden")) continueTrick();
+  }
+});
 el("btnRules").addEventListener("click", openRulesModal);
 el("btnSettings").addEventListener("click", openSettingsModal);
 el("modalClose").addEventListener("click", closeModal);
@@ -985,12 +1040,16 @@ el("btnStartMatch").addEventListener("click", () => {
 el("btnResumeMatch").addEventListener("click", async () => {
   const saved = loadSavedState();
   if (!saved) return;
+  cancelPendingContinue();
   state = saved;
   selectedIds.clear();
   displayedTrickPlays = null;
   renderAll();
   const token = ++runToken;
-  if (state.phase === "bury" && state.hand.dealer !== 0) {
+  if (state.awaitingTrickContinue && state.hand.lastTrick) {
+    const continued = await reviewCompletedTrick(token);
+    if (continued && token === runToken) await advanceTurnLoop(token);
+  } else if (state.phase === "bury" && state.hand.dealer !== 0) {
     await proceedToKitty(token);
   } else if (state.phase === "playing") {
     await advanceTurnLoop(token);
@@ -999,19 +1058,36 @@ el("btnResumeMatch").addEventListener("click", async () => {
   }
 });
 
+// Track the visible viewport as Safari's address and bottom toolbars change.
+function syncVisibleViewport() {
+  const vv = window.visualViewport;
+  if (vv && Math.abs(vv.scale - 1) > 0.01) return;
+  const height = vv ? Math.min(window.innerHeight, vv.height) : window.innerHeight;
+  const app = el("app");
+  app.style.height = Math.round(height) + "px";
+  app.style.maxHeight = Math.round(height) + "px";
+  app.classList.toggle("short-screen", height <= 720);
+  app.classList.toggle("very-short-screen", height <= 600);
+}
 window.addEventListener("resize", () => {
+  syncVisibleViewport();
   if (state.phase !== "idle") renderPlayerHand();
 });
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", syncVisibleViewport);
+}
+syncVisibleViewport();
 
 // Register Service Worker for offline play
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
-  navigator.serviceWorker.register("./sw.js").catch(() => {});
+  navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => {});
 }
 
 // Expose state handle for automated E2E verification
 window.ShengJiSolo = {
   getState: () => state,
   getLang: () => lang,
+  isReviewingTrick: () => !!displayedTrickPlays,
 };
 
 renderAll();

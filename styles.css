@@ -441,7 +441,7 @@ html, body {
 .hand-dock {
   background: linear-gradient(180deg, rgba(10, 32, 22, 0.55) 0%, rgba(8, 24, 17, 0.94) 100%);
   border-top: 1px solid var(--panel-border);
-  padding: 6px 6px 8px;
+  padding: 6px 6px 32px;
   flex-shrink: 0;
 }
 
@@ -763,3 +763,178 @@ html, body {
   font-weight: 700;
   cursor: pointer;
 }
+
+/* Completed trick review */
+.table-area.awaiting-continue { cursor: pointer; }
+.continue-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+.continue-btn {
+  min-width: 88px;
+  min-height: 44px;
+  padding: 6px 20px;
+  border: 1px solid var(--gold);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #f8d87c 0%, #dca536 100%);
+  color: #16231a;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.continue-hint {
+  color: #eef5ef;
+  font-size: 11px;
+  line-height: 1.2;
+}
+.played-cards {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+}
+.played-cards .mini-card + .mini-card {
+  margin-left: var(--played-margin, -14px);
+}
+.trick-slot.winning-slot {
+  background: rgba(244, 203, 103, 0.18);
+  border-radius: 10px;
+  padding: 3px 5px;
+  gap: 5px;
+  outline: 1px solid rgba(244, 203, 103, 0.85);
+}
+.trick-slot.winning-slot .mini-card {
+  border-color: #f4cb67;
+  box-shadow: 0 0 0 2px #f4cb67, 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+.winner-label {
+  flex-shrink: 0;
+  color: #18251c;
+  background: var(--gold);
+  border-radius: 6px;
+  padding: 2px 4px;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.seat-west .winning-slot, .seat-east .winning-slot {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.seat-west .winning-slot { justify-content: flex-start; }
+.seat-east .winning-slot { justify-content: flex-end; }
+.seat.is-winner .seat-tag, .south-info.is-winner {
+  border-radius: 999px;
+  background: rgba(244, 203, 103, 0.22);
+  color: var(--gold);
+  outline: 1px solid var(--gold);
+}
+
+/* Keep the game within Safari's visible area and clear of the bottom controls. */
+.app-shell {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: var(--safe-bottom);
+}
+.app-footer {
+  position: relative;
+  flex-shrink: 0;
+}
+.action-buttons, .seat-west, .seat-east { min-width: 0; }
+.act-btn, .pcard { touch-action: manipulation; }
+.hand-rows { gap: 12px; }
+.seat-west .seat-tag, .seat-east .seat-tag {
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 100%;
+}
+
+.app-shell.short-screen .hud { padding-top: 3px; padding-bottom: 3px; }
+.app-shell.short-screen .table-area { padding: 3px 6px; }
+.app-shell.short-screen .seat { gap: 2px; }
+.app-shell.short-screen .seat-north {
+  flex-direction: row;
+  justify-content: center;
+  gap: 10px;
+}
+.app-shell.short-screen .trick-slot { min-height: 42px; padding: 1px; }
+.app-shell.short-screen .table-area .mini-card {
+  width: 31px;
+  height: 40px;
+  padding: 2px;
+}
+.app-shell.short-screen .status-banner {
+  padding: 4px 6px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+.app-shell.short-screen .center-zone { gap: 3px; }
+.app-shell.short-screen .continue-btn {
+  min-height: 36px;
+  min-width: 72px;
+  padding: 3px 12px;
+  font-size: 14px;
+}
+.app-shell.short-screen .hand-dock { padding-top: 3px; padding-bottom: 28px; }
+.app-shell.short-screen .action-bar { min-height: 36px; margin-bottom: 2px; }
+.app-shell.short-screen .act-btn { min-height: 36px; padding: 0 9px; }
+.app-shell.short-screen .hand-rows { padding-top: 9px; gap: 10px; }
+.app-shell.short-screen .pcard { height: 58px; }
+
+.app-shell.very-short-screen .trick-slot { min-height: 32px; }
+.app-shell.very-short-screen .table-area .mini-card {
+  width: 27px;
+  height: 32px;
+  padding: 1px 2px;
+}
+.app-shell.very-short-screen .table-area .mini-card .mc-suit { font-size: 11px; }
+.app-shell.very-short-screen .pcard { height: 48px; }
+.app-shell.very-short-screen .pcard .pc-big-suit,
+.app-shell.very-short-screen .pc-trump-tag { display: none; }
+.app-shell.very-short-screen .pcard.selected { transform: translateY(-7px); }
+.app-shell.very-short-screen .hand-rows { gap: 7px; padding-top: 7px; }
+.app-shell.very-short-screen .action-bar { min-height: 32px; }
+.app-shell.very-short-screen .act-btn { min-height: 32px; }
+.app-shell.very-short-screen .continue-controls {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 5px;
+}
+.app-shell.very-short-screen .continue-btn { min-height: 30px; font-size: 13px; }
+.app-shell.very-short-screen .seat-tag { font-size: 11px; padding: 2px 5px; }
+.app-shell.very-short-screen .table-area { overflow-y: auto; }
+
+.seat-south-play { margin-bottom: 4px; }
+.south-info.is-winner { padding: 2px 5px; margin-left: 4px; }
+.hud-left, .hud-actions { flex-shrink: 0; }
+.hud-center { min-width: 0; }
+.seat-west .seat-tag, .seat-east .seat-tag {
+  gap: 2px;
+  padding: 2px 4px;
+  font-size: 11px;
+}
+.seat-west .seat-tag *, .seat-east .seat-tag * { white-space: nowrap; }
+
+@media (max-width: 380px) {
+  .hud { gap: 2px; padding-left: 4px; padding-right: 4px; }
+  .hud-left { gap: 3px; }
+  .hud-actions { gap: 2px; }
+  .score-pill { min-width: 42px; padding-left: 3px; padding-right: 3px; }
+  .pill-label { font-size: 9px; }
+  .icon-btn { padding-left: 4px; padding-right: 4px; font-size: 11px; }
+  .trump-badge { font-size: 13px; padding-left: 4px; padding-right: 4px; }
+  .def-pts { font-size: 10px; }
+}
+
+.app-shell.short-screen .pcard .pc-big-suit { display: none; }

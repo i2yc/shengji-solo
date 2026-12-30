@@ -103,8 +103,10 @@ try {
   let testedInvalidToast = false;
   let testedReloadResume = false;
   let guard = 0;
+  let reviewed = 0;
+  let directLeads = 0;
 
-  while (guard < 200) {
+  while (guard < 500) {
     guard++;
     const info = await page.evaluate(() => {
       const s = window.ShengJiSolo.getState();
@@ -113,9 +115,123 @@ try {
         turn: s.hand ? s.hand.currentTurn : null,
         trickNum: s.hand ? s.hand.trickNumber : 0,
         curTrickLen: s.hand ? s.hand.currentTrick.length : 0,
+        reviewing: window.ShengJiSolo.isReviewingTrick(),
         handLen: s.hand ? s.hand.hands[0].length : 0,
       };
     });
+
+    if (info.reviewing) {
+      const view = await page.evaluate(() => {
+        const last = window.ShengJiSolo.getState().hand.lastTrick;
+        return {
+          slots: [0, 1, 2, 3].map((seat) => document.querySelectorAll("#slot" + seat + " .mini-card").length),
+          expected: [0, 1, 2, 3].map((seat) => last.plays.find((p) => p.seat === seat).cards.length),
+          winner: document.querySelector(".trick-slot.winning-slot")?.id,
+          expectedWinner: "slot" + last.winnerSeat,
+          hint: document.getElementById("continueHint").textContent,
+        };
+      });
+      assert.deepEqual(view.slots, view.expected, "All four seats' cards remain visible");
+      assert.equal(view.winner, view.expectedWinner);
+      assert.ok(view.hint.includes("点击继续"));
+      reviewed++;
+
+      if (!testedReloadResume && reviewed >= 5) {
+        await page.reload({ waitUntil: "networkidle0" });
+        const hasResume = await page.$eval("#btnResumeMatch", (e) => !e.classList.contains("hidden"));
+        assert.equal(hasResume, true, "Saved match should show Resume button after reload");
+        await page.click("#btnResumeMatch");
+        await sleep(60);
+        assert.equal(await page.evaluate(() => window.ShengJiSolo.isReviewingTrick()), true);
+        testedReloadResume = true;
+      }
+
+      if (!capturedGameplayShot && reviewed >= 2) {
+        const before = await page.evaluate(() => JSON.stringify(window.ShengJiSolo.getState().hand.playedTricks.length));
+        await sleep(1400);
+        assert.equal(await page.evaluate(() => window.ShengJiSolo.isReviewingTrick()), true, "Completed trick waits for user input");
+        assert.equal(await page.evaluate(() => JSON.stringify(window.ShengJiSolo.getState().hand.playedTricks.length)), before);
+        await page.click("#btnLastTrick");
+        assert.equal(await page.$eval("#modalBackdrop", (e) => !e.classList.contains("hidden")), true);
+        assert.equal(await page.$$eval(".trick-hist-row", (rows) => rows.length), 4);
+        await page.click("#modalClose");
+        assert.equal(await page.evaluate(() => window.ShengJiSolo.isReviewingTrick()), true);
+
+        const viewports = [
+          { width: 390, height: 844, name: "390x844", safe: 34 },
+          { width: 375, height: 667, name: "375x667", safe: 0 },
+          { width: 390, height: 664, name: "390x664-safari", safe: 0 },
+          { width: 375, height: 553, name: "375x553-safari", safe: 0 },
+        ];
+        for (const vp of viewports) {
+          await page.setViewport({ width: vp.width, height: vp.height, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+          await page.evaluate((safe) => document.documentElement.style.setProperty("--safe-bottom", safe + "px"), vp.safe);
+          await sleep(150);
+          const layout = await page.evaluate(() => {
+            const rect = (e) => {
+              const r = e.getBoundingClientRect();
+              return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height };
+            };
+            const cards = [...document.querySelectorAll(".pcard")].map(rect);
+            const buttons = [...document.querySelectorAll("#actionButtons button, #btnContinue")].map((e) => {
+              const r = e.getBoundingClientRect();
+              const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+              return { ...rect(e), text: e.textContent, hit: !!hit && e.contains(hit) };
+            });
+            const tableCards = [0, 1, 2, 3].map((i) => rect(document.getElementById("slot" + i)));
+            return {
+              overflow: document.documentElement.scrollWidth > window.innerWidth,
+              cards, buttons, tableCards,
+              hand: rect(document.getElementById("handDock")),
+              table: rect(document.getElementById("tableArea")),
+              footer: rect(document.getElementById("appFooter")),
+            };
+          });
+          await page.screenshot({ path: vp.name === "390x844" ? "/workspace/shengji-solo-live.png" : path.join(ROOT, "tests/shot-" + vp.name + ".png") });
+          console.log(vp.name, JSON.stringify({
+            hand: layout.hand, table: layout.table, footer: layout.footer,
+            tableCards: layout.tableCards.map((r) => [Math.round(r.top), Math.round(r.bottom)]),
+          }));
+          assert.equal(layout.overflow, false);
+          const lastCard = Math.max(...layout.cards.map((r) => r.bottom));
+          assert.ok(layout.table.bottom <= layout.hand.top + 1, vp.name + ": table overlaps hand");
+          assert.ok(lastCard + 24 <= layout.footer.top + 1, vp.name + ": insufficient bottom spacing");
+          assert.ok(layout.footer.top >= layout.hand.bottom - 1, vp.name + ": footer overlaps hand");
+          assert.ok(layout.footer.bottom <= vp.height - vp.safe + 1, vp.name + ": footer below safe area");
+          for (const button of layout.buttons) {
+            assert.equal(button.hit, true, vp.name + ": button not tappable: " + button.text);
+          }
+        }
+        // Reproduce a visual viewport shrinking while the layout viewport stays tall.
+        await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+        await page.evaluate(() => {
+          Object.defineProperty(window.visualViewport, "height", { configurable: true, value: 700 });
+          window.visualViewport.dispatchEvent(new Event("resize"));
+        });
+        assert.equal(await page.$eval("#app", (e) => Math.round(e.getBoundingClientRect().height)), 700);
+        await page.evaluate(() => {
+          delete window.visualViewport.height;
+          document.documentElement.style.removeProperty("--safe-bottom");
+          window.visualViewport.dispatchEvent(new Event("resize"));
+        });
+        capturedGameplayShot = true;
+      }
+
+      if (info.phase === "playing" && info.turn === 0 && directLeads === 0) {
+        await page.click("#btnPlayCards"); // Invalid empty lead must preserve the previous trick.
+        assert.equal(await page.evaluate(() => window.ShengJiSolo.isReviewingTrick()), true);
+        await page.click("#btnHint");
+        assert.equal(await page.evaluate(() => window.ShengJiSolo.isReviewingTrick()), true);
+        await page.click("#btnPlayCards");
+        directLeads++;
+      } else if (reviewed % 2 === 0) {
+        await page.click("#btnContinue");
+      } else {
+        await page.click("#statusBanner");
+      }
+      await sleep(20);
+      continue;
+    }
 
     if (info.phase === "hand_summary" || info.phase === "match_over") break;
 
@@ -135,30 +251,8 @@ try {
         testedInvalidToast = true;
       }
 
-      // Capture gameplay screenshot around trick 3-6 when some cards are on table or South has selected a hint
-      if (!capturedGameplayShot && info.trickNum >= 3) {
-        await page.click("#btnHint");
-        await sleep(60);
-        // Check zero horizontal overflow on iPhone width
-        const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-        assert.equal(overflow, false, "Must have no horizontal overflow at 390px width");
-        await page.screenshot({ path: "/workspace/shengji-solo-live.png" });
-        capturedGameplayShot = true;
-      } else {
-        await page.click("#btnHint");
-        await sleep(20);
-      }
-
-      // Test localStorage save & reload resume mid-hand once
-      if (!testedReloadResume && info.trickNum === 6) {
-        await page.reload({ waitUntil: "networkidle0" });
-        const hasResume = await page.$eval("#btnResumeMatch", (e) => !e.classList.contains("hidden"));
-        assert.equal(hasResume, true, "Saved match should show Resume button after reload");
-        await page.click("#btnResumeMatch");
-        await sleep(60);
-        testedReloadResume = true;
-        continue;
-      }
+      await page.click("#btnHint");
+      await sleep(20);
 
       await page.click("#btnPlayCards");
     }
@@ -170,6 +264,12 @@ try {
   assert.ok(finalPhase === "hand_summary" || finalPhase === "match_over", "Hand must finish cleanly");
   await sleep(100);
   await page.screenshot({ path: path.join(ROOT, "tests/shot-summary.png") });
+
+  assert.equal(testedReloadResume, true);
+  assert.equal(capturedGameplayShot, true);
+  console.log("Reviewed tricks:", reviewed, "direct leads:", directLeads);
+  const summaryOpen = await page.$eval("#modalBackdrop", (e) => !e.classList.contains("hidden"));
+  assert.equal(summaryOpen, true);
 
   // Test Settings modal & English toggle
   await page.click("#modalClose");
