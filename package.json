@@ -1,0 +1,12 @@
+{
+  "name": "shengji-solo",
+  "version": "1.0.0",
+  "description": "Single-player Chinese Sheng Ji (升级 / Tractor) card game with 3 AI bots — Judy Builds Apps",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/rules.test.js",
+    "simulate": "node tests/simulate.js"
+  },
+  "author": "Judy Builds Apps",
+  "license": "MIT"
+}

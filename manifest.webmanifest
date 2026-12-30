@@ -1,0 +1,10 @@
+{
+  "name": "升级单机版 · Sheng Ji Solo",
+  "short_name": "升级单机版",
+  "description": "Single-player Chinese Sheng Ji (Tractor) card game with 3 AI bots — Judy Builds Apps",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#14452f",
+  "theme_color": "#14452f",
+  "orientation": "portrait"
+}
