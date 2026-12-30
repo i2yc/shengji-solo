@@ -28,13 +28,104 @@ import {
   getSeatDifficulty,
 } from "../ai/bot.js";
 import { STRINGS, t } from "../i18n/strings.js";
+import { unlockAudio, playCardSound, playPointsSound, playFanfare, stopSounds, audioDebug } from "./sound.js";
 
 const STORAGE_KEY = "shengji_solo_save_v1";
 const LANG_KEY = "shengji_solo_lang_v1";
 const FAST_MODE = new URLSearchParams(window.location.search).get("fast") === "1";
 
 let lang = localStorage.getItem(LANG_KEY) || "zh";
+const SETTINGS_KEY = "shengji_solo_settings_v1";
+
+function normalizeSettings(settings = {}) {
+  const s = { ...createMatchState().settings, ...settings };
+  if (!settings || settings.preferencesVersion !== 3) {
+    s.dealSpeed = "slow";
+  }
+  if (!["slow", "medium", "fast"].includes(s.dealSpeed)) s.dealSpeed = "slow";
+  s.allowThrows = s.allowThrows !== false;
+  s.sound = s.sound !== false;
+  s.preferencesVersion = 3;
+  return s;
+}
+
+function persistSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
+  } catch (_) {}
+}
+
+function initialSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) return normalizeSettings(JSON.parse(raw));
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) return normalizeSettings(JSON.parse(saved).settings || {});
+  } catch (_) {}
+  return normalizeSettings();
+}
+
+function soundEnabled() {
+  return state.settings.sound !== false;
+}
+
+function clearCelebrations() {
+  document.querySelectorAll(".score-celebration").forEach((node) => node.remove());
+}
+
+function celebratePoints(points, kitty = false) {
+  const node = document.createElement("div");
+  node.className = "score-celebration";
+  node.setAttribute("role", "status");
+  const anchor = el("hudDefPts").getBoundingClientRect();
+  const app = el("app").getBoundingClientRect();
+  node.style.top = Math.round(anchor.bottom - app.top + 8) + "px";
+  const label = document.createElement("strong");
+  label.textContent = "+" + points + (lang === "zh" ? " 分" : " pts");
+  node.appendChild(label);
+  if (kitty) {
+    const sub = document.createElement("small");
+    sub.textContent = lang === "zh" ? "抠底得分" : "Kitty points";
+    node.appendChild(sub);
+  }
+  for (let i = 0; i < 6; i++) {
+    const spark = document.createElement("span");
+    spark.className = "sparkle";
+    spark.textContent = "✦";
+    spark.style.setProperty("--angle", (i * 60) + "deg");
+    node.appendChild(spark);
+  }
+  el("app").appendChild(node);
+  setTimeout(() => node.remove(), 1500);
+}
+
+function playMoveEffects(res) {
+  if (!res.ok) return;
+  const enabled = soundEnabled();
+  playCardSound(enabled, res.playEntry.cards.length);
+  if (!res.trickComplete) return;
+  const trick = res.completedTrick;
+  const scored = trick.winnerSeat % 2 === 0 && trick.points > 0;
+  if (scored) {
+    playPointsSound(enabled);
+    celebratePoints(trick.points);
+  }
+  if (res.handComplete) {
+    const o = res.outcome;
+    // Kitty bonus is only awarded to defenders.
+    const kittyScored = o.defenderTeam === 0 && o.kittyBonusPoints > 0;
+    if (kittyScored) {
+      if (!scored) playPointsSound(enabled);
+      celebratePoints(o.kittyBonusPoints, true);
+    }
+    if (o.winningTeam === 0) {
+      playFanfare(enabled, scored || kittyScored ? 1.05 : 0.2);
+    }
+  }
+}
+
 let state = createMatchState({ difficulty: "normal" });
+state.settings = initialSettings();
 let selectedIds = new Set();
 let statusText = "";
 let errorTimer = null;
@@ -113,8 +204,9 @@ function delay(ms) {
 }
 
 function saveState() {
+  persistSettings();
   try {
-    if (state.phase === "idle" || state.phase === "dealing") return;
+    if (state.phase === "idle") return;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (_) {}
 }
@@ -347,6 +439,7 @@ function renderAll() {
 
   // Status banner
   if (statusText) el("statusBanner").textContent = statusText;
+  renderDeclareWindow();
 
   // Action bar & Hand
   renderActionButtons();
@@ -360,27 +453,6 @@ function renderActionButtons() {
   if (!h) return;
 
   if (state.phase === "dealing" || state.phase === "declare_wait") {
-    const opts = getAvailableDeclarations(h.hands[0], h.levelRank, h.declaration, 0);
-    for (const opt of opts) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "act-btn act-declare";
-      if (opt.kind === "single") btn.textContent = t(lang, "declareSingle", { suit: suitShort(opt.suit) });
-      else if (opt.kind === "pair") btn.textContent = t(lang, "declarePair", { suit: suitShort(opt.suit) });
-      else if (opt.kind === "sj_pair") btn.textContent = t(lang, "declareSJ");
-      else btn.textContent = t(lang, "declareBJ");
-      btn.addEventListener("click", () => onPlayerDeclare(opt));
-      wrap.appendChild(btn);
-    }
-    if (state.phase === "declare_wait") {
-      const skipBtn = document.createElement("button");
-      skipBtn.type = "button";
-      skipBtn.className = "act-btn act-primary";
-      skipBtn.id = "btnSkipDeclare";
-      skipBtn.textContent = t(lang, "btnSkipDeclare");
-      skipBtn.addEventListener("click", onSkipDeclare);
-      wrap.appendChild(skipBtn);
-    }
     return;
   }
 
@@ -486,102 +558,385 @@ function renderPlayerHand() {
 // Game Flow & Async Loop
 // ---------------------------------------------------------------------------
 
+const DEAL_DELAYS = { slow: 140, medium: 90, fast: 45 };
+const DECLARE_WINDOW_MS = 5000;
+let declareWindow = null;
+
+function declarationKey(opt) {
+  return opt.suit + ":" + opt.strength;
+}
+
+function declarationLabel(opt) {
+  if (opt.kind === "single") return t(lang, "declareSingle", { suit: suitShort(opt.suit) });
+  if (opt.kind === "pair") return t(lang, "declarePair", { suit: suitShort(opt.suit) });
+  if (opt.kind === "sj_pair") return t(lang, "declareSJ");
+  return t(lang, "declareBJ");
+}
+
+function playerDeclarations() {
+  const h = state.hand;
+  return h ? getAvailableDeclarations(h.hands[0], h.levelRank, h.declaration, 0) : [];
+}
+
+function announceDeclaration(decl) {
+  setStatus(t(lang, "statusDeclared", {
+    seat: seatName(decl.seat),
+    suit: suitLabel(decl.suit),
+    kind: STRINGS[lang].kindLabels[decl.kind],
+  }));
+}
+
+function cancelDeclareWindow() {
+  if (declareWindow) finishDeclareWindow(null);
+}
+
+function finishDeclareWindow(choice) {
+  const w = declareWindow;
+  if (!w) return;
+  clearInterval(w.interval);
+  declareWindow = null;
+  clearDeclarePanel();
+  w.resolve(choice);
+}
+
+function clearDeclarePanel() {
+  const panel = el("declarePanel");
+  if (panel) panel.remove();
+  el("tableArea").classList.remove("declaring");
+}
+
+function currentDeclarationText() {
+  const d = state.hand.declaration;
+  if (!d) return lang === "zh" ? "目前还没有人亮主" : "No one has declared yet";
+  return t(lang, "statusDeclared", {
+    seat: seatName(d.seat),
+    suit: suitLabel(d.suit),
+    kind: STRINGS[lang].kindLabels[d.kind],
+  });
+}
+
+function updateDeclareCountdown() {
+  const w = declareWindow;
+  const node = el("declareCountdown");
+  if (!w || !node) return;
+  if (w.final) {
+    node.textContent = lang === "zh" ? "不限时，等你决定" : "Take your time — no time limit";
+  } else {
+    const seconds = Math.max(1, Math.ceil(w.remaining / 1000));
+    node.textContent = lang === "zh"
+      ? "发牌已暂停 · " + seconds + " 秒后继续发牌"
+      : "Deal paused · resumes in " + seconds + " s";
+    el("declareProgress").style.width = Math.max(0, w.remaining / DECLARE_WINDOW_MS * 100) + "%";
+  }
+}
+
+function preferredDeclaration(options) {
+  const h = state.hand;
+  const suggested = chooseDeclaration(state, 0, "hard");
+  if (suggested) {
+    const found = options.findIndex((o) => declarationKey(o) === declarationKey(suggested));
+    if (found >= 0) return found;
+  }
+  let best = 0;
+  let bestScore = -Infinity;
+  options.forEach((o, i) => {
+    const length = h.hands[0].filter((c) => c.suit === o.suit).length;
+    // Prefer a simple declaration in the longest suit, while allowing a pair to overcall.
+    const score = o.suit === "NT" ? 0 : length * 10 - o.strength;
+    if (score > bestScore) {
+      bestScore = score;
+      best = i;
+    }
+  });
+  return best;
+}
+
+function renderDeclareWindow() {
+  const w = declareWindow;
+  if (!w) {
+    clearDeclarePanel();
+    return;
+  }
+  clearDeclarePanel();
+  const panel = document.createElement("div");
+  panel.id = "declarePanel";
+  panel.className = "declare-panel";
+  panel.setAttribute("role", "group");
+  panel.setAttribute("aria-labelledby", "declareTitle");
+
+  const title = document.createElement("h2");
+  title.id = "declareTitle";
+  const overcall = !!state.hand.declaration;
+  title.textContent = w.final
+    ? (lang === "zh" ? "发牌结束：最后一次亮主机会" : "Deal complete: final chance to declare")
+    : overcall
+      ? (lang === "zh" ? "你可以反主" : "You can overcall")
+      : (lang === "zh" ? "你可以亮主" : "You can declare trump");
+  panel.appendChild(title);
+
+  const current = document.createElement("div");
+  current.className = "declare-current";
+  current.textContent = currentDeclarationText() + " · " + (lang === "zh" ? "打 " : "Level ") + state.hand.levelRank;
+  panel.appendChild(current);
+
+  const options = document.createElement("div");
+  options.className = "declare-options";
+  w.options.forEach((opt, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "declare-option" + (i === w.selected ? " active" : "");
+    b.setAttribute("aria-pressed", i === w.selected ? "true" : "false");
+    b.dataset.declaration = declarationKey(opt);
+    b.textContent = declarationLabel(opt);
+    b.addEventListener("click", () => {
+      if (declareWindow !== w) return;
+      w.selected = i;
+      options.querySelectorAll("button").forEach((button, j) => {
+        button.classList.toggle("active", j === i);
+        button.setAttribute("aria-pressed", j === i ? "true" : "false");
+      });
+      confirm.textContent = lang === "zh" ? "亮主" : "Declare";
+      confirm.setAttribute("aria-label", (lang === "zh" ? "亮主：" : "Declare: ") + declarationLabel(opt));
+    });
+    options.appendChild(b);
+  });
+  panel.appendChild(options);
+
+  const countdown = document.createElement("div");
+  countdown.id = "declareCountdown";
+  countdown.className = "declare-countdown";
+  panel.appendChild(countdown);
+  if (!w.final) {
+    const track = document.createElement("div");
+    track.className = "declare-progress";
+    const bar = document.createElement("div");
+    bar.id = "declareProgress";
+    track.appendChild(bar);
+    panel.appendChild(track);
+  }
+
+  const buttons = document.createElement("div");
+  buttons.className = "declare-buttons";
+  const confirm = document.createElement("button");
+  confirm.type = "button";
+  confirm.id = "btnDeclareConfirm";
+  confirm.className = "act-btn act-declare";
+  confirm.textContent = lang === "zh" ? "亮主" : "Declare";
+  confirm.setAttribute("aria-label", (lang === "zh" ? "亮主：" : "Declare: ") + declarationLabel(w.options[w.selected]));
+  confirm.addEventListener("click", () => {
+    if (declareWindow === w) finishDeclareWindow({ type: "declare", option: w.options[w.selected] });
+  });
+
+  const pass = document.createElement("button");
+  pass.type = "button";
+  pass.id = w.final ? "btnSkipDeclare" : "btnDeclarePass";
+  pass.className = "act-btn declare-pass";
+  pass.textContent = lang === "zh" ? "不亮" : "Pass";
+  pass.addEventListener("click", () => {
+    if (declareWindow === w) finishDeclareWindow({ type: "pass" });
+  });
+  buttons.appendChild(confirm);
+  buttons.appendChild(pass);
+  panel.appendChild(buttons);
+  el("tableArea").classList.add("declaring");
+  el("tableArea").appendChild(panel);
+  updateDeclareCountdown();
+}
+
+async function askPlayerDeclaration(token, final = false) {
+  if (token !== runToken) return false;
+  const options = playerDeclarations();
+  if (!options.length) return false;
+  const h = state.hand;
+  h.seenDeclarations = [...new Set([...(h.seenDeclarations || []), ...options.map(declarationKey)])];
+  h.pendingDeclaration = final ? "final" : "deal";
+  saveState();
+
+  const choice = await new Promise((resolve) => {
+    const w = {
+      token, options, final, resolve,
+      selected: preferredDeclaration(options),
+      remaining: DECLARE_WINDOW_MS,
+      last: Date.now(),
+      interval: null,
+    };
+    declareWindow = w;
+    if (!final) {
+      w.interval = setInterval(() => {
+        if (declareWindow !== w) return;
+        const now = Date.now();
+        const elapsed = now - w.last;
+        w.last = now;
+        if (token !== runToken) {
+          finishDeclareWindow(null);
+          return;
+        }
+        // Freeze the countdown while reading settings/rules or while the app is hidden.
+        if (!document.hidden && el("modalBackdrop").classList.contains("hidden")) {
+          w.remaining -= elapsed;
+        }
+        if (w.remaining <= 0) finishDeclareWindow({ type: "timeout" });
+        else updateDeclareCountdown();
+      }, 100);
+    }
+    renderAll();
+  });
+
+  if (token !== runToken || !choice) return false;
+  h.pendingDeclaration = null;
+  if (choice.type === "declare") {
+    const res = applyDeclaration(state, choice.option);
+    if (res.ok) announceDeclaration(choice.option);
+  }
+  // Don't immediately prompt again just because the player declared a single
+  // and could strengthen it. A later draw can still offer a new option.
+  h.seenDeclarations = [...new Set([...(h.seenDeclarations || []), ...playerDeclarations().map(declarationKey)])];
+  saveState();
+  renderAll();
+  return true;
+}
+
+function botDeclaration(seat) {
+  const diff = getSeatDifficulty(state.settings, seat);
+  return chooseDeclaration(state, seat, diff);
+}
+
+async function applyBotDeclaration(token, seat, deferred = false) {
+  if (token !== runToken) return false;
+  const decl = botDeclaration(seat);
+  if (!decl) return true;
+  const res = applyDeclaration(state, decl);
+  if (!res.ok) return true;
+  announceDeclaration(decl);
+  renderAll();
+  saveState();
+
+  // A bot's new declaration can create a response opportunity. Let Judy answer
+  // before any further card is dealt or another bot declares.
+  const after = playerDeclarations();
+  if (after.length) {
+    const h = state.hand;
+    h.seenDeclarations = (h.seenDeclarations || []).filter(
+      (key) => !after.some((o) => declarationKey(o) === key)
+    );
+    if (deferred) {
+      h.pendingDeclaration = "final";
+      saveState();
+    } else {
+      await delay(250);
+      if (token !== runToken) return false;
+      await askPlayerDeclaration(token, false);
+    }
+  }
+  return token === runToken;
+}
+
 async function beginNewHand() {
   const token = ++runToken;
   cancelPendingContinue();
+  cancelDeclareWindow();
+  clearCelebrations();
   state.awaitingTrickContinue = false;
   selectedIds.clear();
   displayedTrickPlays = null;
   clearError();
 
   state = startNewHand(state);
+  state.hand.seenDeclarations = [];
   setStatus(t(lang, "statusDealing", { n: 0 }));
+  saveState();
   renderAll();
+  await runDeal(token, true);
+}
 
-  const cardDelay = state.settings.dealSpeed === "fast" ? 20 : 52;
+async function runDeal(token, fresh = false) {
+  const h = state.hand;
+  if (!fresh && h.dealIndex < 100) {
+    // Restore an unanswered decision, or check for a card dealt just before closing.
+    if (h.pendingDeclaration || playerDeclarations().some((o) => !(h.seenDeclarations || []).includes(declarationKey(o)))) {
+      await askPlayerDeclaration(token, false);
+      if (token !== runToken) return;
+    }
+  }
 
-  for (let i = 0; i < 100; i++) {
+  // If closed between dealing a card and the recipient bot's turn, process it now.
+  if (!fresh && h.botDeclarationPending != null && h.dealIndex < 100) {
+    const seat = h.botDeclarationPending;
+    h.botDeclarationPending = null;
+    if (!await applyBotDeclaration(token, seat)) return;
+  }
+
+  while (h.dealIndex < 100) {
     if (token !== runToken) return;
     const { seat } = dealOneCard(state);
+    const lastCard = h.dealIndex >= 100;
+    h.botDeclarationPending = seat !== 0 ? seat : null;
 
-    // Bots consider declaring during the deal
-    if (seat !== 0) {
-      const diff = getSeatDifficulty(state.settings, seat);
-      const decl = chooseDeclaration(state, seat, diff);
-      if (decl) {
-        const res = applyDeclaration(state, decl);
-        if (res.ok) {
-          setStatus(
-            t(lang, "statusDeclared", {
-              seat: seatName(seat),
-              suit: suitLabel(decl.suit),
-              kind: STRINGS[lang].kindLabels[decl.kind],
-            })
-          );
-        }
+    if (!h.declaration) {
+      setStatus(t(lang, "statusDealing", { n: h.hands[0].length }));
+    }
+
+    if (!lastCard) {
+      const options = playerDeclarations();
+      const seen = h.seenDeclarations || [];
+      if (options.some((o) => !seen.includes(declarationKey(o)))) {
+        renderAll();
+        await askPlayerDeclaration(token, false);
+        if (token !== runToken) return;
+      }
+      if (seat !== 0) {
+        h.botDeclarationPending = null;
+        if (!await applyBotDeclaration(token, seat)) return;
       }
     }
 
-    if (i % 4 === 3 || seat === 0) {
-      if (!state.hand.declaration) {
-        setStatus(t(lang, "statusDealing", { n: Math.floor((i + 1) / 4) }));
-      }
-      renderAll();
-    }
-    await delay(cardDelay);
+    if (seat === 0 || h.dealIndex % 4 === 0 || lastCard) renderAll();
+    if (h.dealIndex % 4 === 0 || lastCard) saveState();
+    const speed = DEAL_DELAYS[state.settings.dealSpeed] || DEAL_DELAYS.slow;
+    await delay(speed);
   }
-
   if (token !== runToken) return;
+  await finishDeclarations(token);
+}
 
-  // Bots get one final post-deal declaration check
-  for (const seat of [1, 2, 3]) {
-    const diff = getSeatDifficulty(state.settings, seat);
-    const decl = chooseDeclaration(state, seat, diff);
-    if (decl) {
-      const res = applyDeclaration(state, decl);
-      if (res.ok) {
-        setStatus(
-          t(lang, "statusDeclared", {
-            seat: seatName(seat),
-            suit: suitLabel(decl.suit),
-            kind: STRINGS[lang].kindLabels[decl.kind],
-          })
-        );
-      }
+async function finishDeclarations(token) {
+  const h = state.hand;
+  state.phase = "declare_wait";
+  saveState();
+
+  // Judy always gets an untimed final decision before the bots finalize.
+  if (h.pendingDeclaration === "final" || !h.finalDeclarationDone) {
+    if (playerDeclarations().length) {
+      await askPlayerDeclaration(token, true);
+      if (token !== runToken) return;
+    }
+    h.finalDeclarationDone = true;
+    h.pendingDeclaration = null;
+    saveState();
+  }
+
+  const seats = [1, 2, 3];
+  let start = h.finalBotIndex || 0;
+  for (let i = start; i < seats.length; i++) {
+    if (token !== runToken) return;
+    h.finalBotIndex = i + 1;
+    if (!await applyBotDeclaration(token, seats[i], true)) return;
+    if (h.pendingDeclaration === "final") {
+      await askPlayerDeclaration(token, true);
+      if (token !== runToken) return;
     }
   }
-
-  // If player has declaration options, pause in declare_wait; otherwise proceed smoothly
-  const playerOpts = getAvailableDeclarations(state.hand.hands[0], state.hand.levelRank, state.hand.declaration, 0);
-  if (playerOpts.length > 0) {
-    state.phase = "declare_wait";
-    setStatus(t(lang, "statusDeclareWait"));
-    renderAll();
-  } else {
-    await proceedToKitty(token);
+  // Restore if the page was closed during a response window after the last bot.
+  if (h.pendingDeclaration === "final") {
+    await askPlayerDeclaration(token, true);
+    if (token !== runToken) return;
   }
-}
-
-function onPlayerDeclare(opt) {
-  const res = applyDeclaration(state, opt);
-  if (res.ok) {
-    setStatus(
-      t(lang, "statusDeclared", {
-        seat: seatName(0),
-        suit: suitLabel(opt.suit),
-        kind: STRINGS[lang].kindLabels[opt.kind],
-      })
-    );
-    renderAll();
-  }
-}
-
-async function onSkipDeclare() {
-  const token = ++runToken;
-  await proceedToKitty(token);
+  h.botDeclarationPending = null;
+  if (token === runToken) await proceedToKitty(token);
 }
 
 async function proceedToKitty(token) {
+
   if (token !== runToken) return;
   finalizeDeclarationAndGiveKitty(state);
   const h = state.hand;
@@ -663,6 +1018,7 @@ async function onPlayerPlay() {
   if (!h || !isPlayerTurn()) return;
   const chosen = h.hands[0].filter((c) => selectedIds.has(c.id));
   const res = executePlay(state, 0, chosen);
+  playMoveEffects(res);
   if (!res.ok) {
     const params = { ...(res.reasonParams || {}) };
     if (params.suit) params.suit = suitLabel(params.suit);
@@ -697,7 +1053,9 @@ async function advanceTurnLoop(token) {
 
     if (turn === 0) {
       if (h.currentTrick.length === 0) {
-        setStatus(t(lang, "statusYourTurnLead"));
+        setStatus(state.settings.allowThrows === false
+          ? (lang === "zh" ? "轮到你首出（可出单张、对子或拖拉机）" : "Your lead (single, pair, or tractor)")
+          : t(lang, "statusYourTurnLead"));
       } else {
         setStatus(t(lang, "statusYourTurnFollow", { n: h.currentTrick[0].cards.length }));
       }
@@ -713,6 +1071,7 @@ async function advanceTurnLoop(token) {
     const diff = getSeatDifficulty(state.settings, turn);
     const cards = choosePlay(state, turn, diff);
     const res = executePlay(state, turn, cards);
+    playMoveEffects(res);
     if (!res.ok) {
       console.error("Unexpected bot play error:", res);
       return;
@@ -797,7 +1156,81 @@ function openRulesModal() {
     div.innerHTML = `<h3>${sec.h}</h3><p>${sec.p}</p>`;
     wrap.appendChild(div);
   }
+  const current = document.createElement("div");
+  current.className = "modal-section";
+  const heading = document.createElement("h3");
+  heading.textContent = lang === "zh" ? "当前甩牌设置" : "Current throwing setting";
+  const text = document.createElement("p");
+  const allowed = state.settings.allowThrows !== false;
+  text.textContent = lang === "zh"
+    ? (allowed ? "允许甩牌。" : "不允许甩牌：所有玩家首出只能出单张、对子或拖拉机。") + "可在设置中更改。"
+    : (allowed ? "Throws are allowed. " : "No throws: every player must lead a single, pair, or tractor. ") + "You can change this in Settings.";
+  current.appendChild(heading);
+  current.appendChild(text);
+  wrap.appendChild(current);
+  const declare = document.createElement("div");
+  declare.className = "modal-section";
+  const dh = document.createElement("h3");
+  dh.textContent = lang === "zh" ? "亮主时间" : "Time to declare";
+  const dp = document.createElement("p");
+  dp.textContent = lang === "zh"
+    ? "你获得新的亮主或反主机会时，发牌会暂停 5 秒。发牌结束后，如果你还能亮主，会等待你做出最后决定。"
+    : "When you gain a new chance to declare or overcall, the deal pauses for 5 seconds. After the deal, if you can still declare, the game waits for your final decision.";
+  declare.appendChild(dh);
+  declare.appendChild(dp);
+  wrap.appendChild(declare);
   openModal(t(lang, "rulesTitle"), wrap);
+}
+
+function addChoiceSetting(wrap, title, key, choices, current, note) {
+  const group = document.createElement("div");
+  group.className = "setting-group";
+  const label = document.createElement("span");
+  label.className = "setting-label";
+  label.id = "setting-" + key;
+  label.textContent = title;
+  group.appendChild(label);
+  const seg = document.createElement("div");
+  seg.className = "seg-group";
+  seg.setAttribute("role", "radiogroup");
+  seg.setAttribute("aria-labelledby", label.id);
+  for (const choice of choices) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", String(choice.value === current));
+    b.dataset.setting = key;
+    b.dataset.value = String(choice.value);
+    b.className = "seg-btn" + (choice.value === current ? " active" : "");
+    b.textContent = choice.label;
+    b.addEventListener("click", () => {
+      state.settings[key] = choice.value;
+      if (key === "sound") {
+        if (choice.value) {
+          unlockAudio();
+          playCardSound(true);
+        } else {
+          stopSounds();
+        }
+      }
+      saveState();
+      if (key === "allowThrows" && state.phase === "playing" && state.hand.currentTurn === 0 &&
+          state.hand.currentTrick.length === 0 && !displayedTrickPlays) {
+        setStatus(state.settings.allowThrows === false
+          ? (lang === "zh" ? "轮到你首出（可出单张、对子或拖拉机）" : "Your lead (single, pair, or tractor)")
+          : t(lang, "statusYourTurnLead"));
+      }
+      renderAll();
+      openSettingsModal();
+    });
+    seg.appendChild(b);
+  }
+  group.appendChild(seg);
+  const help = document.createElement("p");
+  help.className = "setting-note";
+  help.textContent = note;
+  group.appendChild(help);
+  wrap.appendChild(group);
 }
 
 function openSettingsModal() {
@@ -870,7 +1303,7 @@ function openSettingsModal() {
   g3.innerHTML = `<span class="setting-label">${t(lang, "settingsDealSpeed")}</span>`;
   const seg3 = document.createElement("div");
   seg3.className = "seg-group";
-  for (const sp of ["normal", "fast"]) {
+  for (const sp of ["slow", "medium", "fast"]) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "seg-btn" + (state.settings.dealSpeed === sp ? " active" : "");
@@ -885,6 +1318,30 @@ function openSettingsModal() {
   g3.appendChild(seg3);
   wrap.appendChild(g3);
 
+  addChoiceSetting(
+    wrap,
+    lang === "zh" ? "甩牌规则" : "Throwing rule",
+    "allowThrows",
+    [
+      { value: true, label: lang === "zh" ? "允许甩牌" : "Allow throws" },
+      { value: false, label: lang === "zh" ? "不允许甩牌" : "No throws" },
+    ],
+    state.settings.allowThrows !== false,
+    lang === "zh" ? "不允许甩牌时，所有玩家首出只能出单张、对子或拖拉机。" : "With no throws, every player must lead a single, pair, or tractor."
+  );
+
+  addChoiceSetting(
+    wrap,
+    lang === "zh" ? "音效" : "Sound",
+    "sound",
+    [
+      { value: true, label: lang === "zh" ? "开" : "On" },
+      { value: false, label: lang === "zh" ? "关" : "Off" },
+    ],
+    soundEnabled(),
+    lang === "zh" ? "iPhone 开启静音模式时，可能会听不到音效。" : "An iPhone in silent mode may mute these sounds."
+  );
+
   // Reset match
   const resetBtn = document.createElement("button");
   resetBtn.type = "button";
@@ -893,6 +1350,7 @@ function openSettingsModal() {
   resetBtn.addEventListener("click", () => {
     runToken++;
     cancelPendingContinue();
+    cancelDeclareWindow();
     clearSavedState();
     const keepSettings = { ...state.settings };
     state = createMatchState(keepSettings);
@@ -1030,6 +1488,7 @@ document.querySelectorAll("#welcomeDiffGroup .seg-btn").forEach((btn) => {
 });
 
 el("btnStartMatch").addEventListener("click", () => {
+  persistSettings();
   clearSavedState();
   const keepSettings = { ...state.settings };
   state = createMatchState(keepSettings);
@@ -1042,11 +1501,14 @@ el("btnResumeMatch").addEventListener("click", async () => {
   if (!saved) return;
   cancelPendingContinue();
   state = saved;
+  state.settings = initialSettings();
   selectedIds.clear();
   displayedTrickPlays = null;
   renderAll();
   const token = ++runToken;
-  if (state.awaitingTrickContinue && state.hand.lastTrick) {
+  if (state.phase === "dealing" || state.phase === "declare_wait") {
+    await runDeal(token, false);
+  } else if (state.awaitingTrickContinue && state.hand.lastTrick) {
     const continued = await reviewCompletedTrick(token);
     if (continued && token === runToken) await advanceTurnLoop(token);
   } else if (state.phase === "bury" && state.hand.dealer !== 0) {
@@ -1078,6 +1540,13 @@ if (window.visualViewport) {
 }
 syncVisibleViewport();
 
+// Unlock audio synchronously during the first user gesture (required by iOS).
+for (const eventName of ["pointerdown", "touchend", "click", "keydown"]) {
+  document.addEventListener(eventName, () => {
+    if (audioDebug().state !== "running") unlockAudio();
+  }, { capture: true, passive: true });
+}
+
 // Register Service Worker for offline play
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
   navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => {});
@@ -1087,6 +1556,8 @@ if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
 window.ShengJiSolo = {
   getState: () => state,
   getLang: () => lang,
+  getAudio: () => audioDebug(),
+  isDeclareWindowOpen: () => !!declareWindow,
   isReviewingTrick: () => !!displayedTrickPlays,
 };
 

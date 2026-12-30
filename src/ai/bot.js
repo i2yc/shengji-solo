@@ -243,7 +243,7 @@ function chooseLead(matchState, seat, difficulty, rng) {
   const sideSuits = REGULAR_SUITS.filter((s) => s !== trumpSuit && bySuit[s].length > 0);
 
   // Hard: check for guaranteed-safe high throws (甩牌) in side suits or trump!
-  if (difficulty === "hard" && tracker) {
+  if (difficulty === "hard" && tracker && (!matchState.settings || matchState.settings.allowThrows !== false)) {
     for (const s of [...sideSuits, "TRUMP"]) {
       const cards = bySuit[s];
       if (cards.length < 2) continue;
@@ -693,7 +693,12 @@ export function choosePlay(matchState, seat, difficulty = "normal", rng = Math.r
   if (h.currentTrick.length === 0) {
     const pick = chooseLead(matchState, seat, difficulty, rng);
     const v = validateLeadSelection(pick, hand, h.levelRank, h.trumpSuit);
-    if (v.legal) return pick;
+    if (v.legal) {
+      if (v.isThrow && matchState.settings && matchState.settings.allowThrows === false) {
+        return v.components[0].cards;
+      }
+      return pick;
+    }
     return [hand[0]];
   } else {
     const leadCards = h.currentTrick[0].cards;

@@ -208,7 +208,10 @@ export function createMatchState(options = {}) {
     settings: {
       difficulty: options.difficulty || "normal",
       perSeatDifficulty: options.perSeatDifficulty || null, // e.g. { 1: "easy", 2: "hard", 3: "normal" }
-      dealSpeed: options.dealSpeed || "normal", // fast | normal
+      dealSpeed: options.dealSpeed || "slow", // slow | medium | fast
+      allowThrows: options.allowThrows !== false,
+      sound: options.sound !== false,
+      preferencesVersion: 3,
     },
   };
 }
@@ -364,6 +367,9 @@ export function executePlay(matchState, seat, selectedCards) {
     if (!v.legal) return { ok: false, reasonKey: v.reasonKey, reasonParams: v.reasonParams };
 
     if (v.isThrow) {
+      if (matchState.settings && matchState.settings.allowThrows === false) {
+        return { ok: false, reasonKey: "err_throws_disabled" };
+      }
       throwResult = resolveThrow(selectedCards, seat, h.hands, h.levelRank, h.trumpSuit);
       finalCards = throwResult.finalCards;
     }

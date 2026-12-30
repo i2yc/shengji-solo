@@ -64,20 +64,24 @@ try {
   // 2. Start match
   await page.click("#btnStartMatch");
 
-  // Wait for dealing to finish and reach declare_wait, bury, or playing
+  // Pass declaration windows while letting the full deal run.
   let phase = "dealing";
-  for (let i = 0; i < 120; i++) {
-    phase = await page.evaluate(() => window.ShengJiSolo.getState().phase);
-    if (phase !== "dealing") break;
-    await sleep(50);
+  for (let i = 0; i < 300; i++) {
+    const deal = await page.evaluate(() => ({
+      phase: window.ShengJiSolo.getState().phase,
+      prompt: window.ShengJiSolo.isDeclareWindowOpen(),
+      index: window.ShengJiSolo.getState().hand.dealIndex,
+    }));
+    phase = deal.phase;
+    if (deal.prompt) {
+      await page.click(deal.index < 100 ? "#btnDeclarePass" : "#btnSkipDeclare");
+      await sleep(15);
+      continue;
+    }
+    if (phase !== "dealing" && phase !== "declare_wait") break;
+    await sleep(40);
   }
-  assert.notEqual(phase, "dealing", "Dealing must finish");
-
-  if (phase === "declare_wait") {
-    const skipBtn = await page.$("#btnSkipDeclare");
-    if (skipBtn) await skipBtn.click();
-    await sleep(80);
-  }
+  assert.ok(phase === "bury" || phase === "playing", "Dealing must finish");
 
   // Handle kitty burial if South is dealer
   for (let i = 0; i < 40; i++) {

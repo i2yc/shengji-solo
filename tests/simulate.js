@@ -1,5 +1,6 @@
 // Large-scale bot-vs-bot simulation verifying zero crashes, zero illegal plays, zero stalls.
 import assert from "node:assert/strict";
+import { decomposeSuitCards } from "../src/engine/patterns.js";
 import {
   applyDeclaration,
   applyKittyBurial,
@@ -138,6 +139,27 @@ for (let m = 0; m < 100; m++) {
   stats.matches++;
   if (st.matchWinnerTeam === 0) hardWins++;
   else easyWins++;
+}
+
+// Additional full hands and matches with throws disabled at every difficulty.
+stats.noThrowHands = 0;
+stats.noThrowMatches = 0;
+for (let m = 0; m < 12; m++) {
+  const rng = makeRng(90000 + m);
+  const st0 = createMatchState({ ...configs[m % configs.length], allowThrows: false });
+  let st = st0;
+  let guard = 0;
+  while (st.phase !== "match_over") {
+    assert.ok(++guard <= 150, "No-throw match must finish");
+    st = playOneHand(st, rng, stats);
+    for (const trick of st.hand.playedTricks) {
+      const lead = trick.plays[0].cards;
+      assert.equal(decomposeSuitCards(lead, st.hand.levelRank, st.hand.trumpSuit).length, 1,
+        "Disabled mode must never lead a throw");
+    }
+    stats.noThrowHands++;
+  }
+  stats.noThrowMatches++;
 }
 
 const elapsedMs = Date.now() - t0;

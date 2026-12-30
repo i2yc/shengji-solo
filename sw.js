@@ -1,4 +1,4 @@
-const CACHE_NAME = "shengji-solo-v2";
+const CACHE_NAME = "shengji-solo-v3";
 const ASSETS = [
   "./",
   "./index.html",
@@ -12,7 +12,8 @@ const ASSETS = [
   "./src/ai/bot.js",
   "./src/ai/index.js",
   "./src/i18n/strings.js",
-  "./src/ui/app.js"
+  "./src/ui/app.js",
+  "./src/ui/sound.js"
 ];
 
 self.addEventListener("install", (e) => {

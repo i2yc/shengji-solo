@@ -938,3 +938,156 @@ html, body {
 }
 
 .app-shell.short-screen .pcard .pc-big-suit { display: none; }
+
+/* Declaration decision window */
+.declare-panel {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 12px;
+  bottom: 10px;
+  margin: auto;
+  height: fit-content;
+  max-height: calc(100% - 20px);
+  overflow-y: auto;
+  z-index: 10;
+  padding: 16px 14px;
+  border: 1px solid rgba(244, 203, 103, 0.7);
+  border-radius: 16px;
+  background: #103a27;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  text-align: center;
+}
+.declare-panel h2 {
+  margin: 0 0 6px;
+  color: var(--gold);
+  font-size: 21px;
+  line-height: 1.25;
+}
+.declare-current {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-bottom: 12px;
+}
+.declare-options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+.declare-option {
+  min-height: 40px;
+  padding: 5px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.declare-option.active {
+  background: rgba(244, 203, 103, 0.2);
+  border-color: var(--gold);
+  color: #fff1bd;
+}
+.declare-countdown {
+  font-size: 13px;
+  color: #fff;
+  margin-bottom: 6px;
+}
+.declare-progress {
+  height: 6px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.15);
+  margin-bottom: 12px;
+}
+#declareProgress {
+  height: 100%;
+  background: var(--gold);
+  transition: width 0.1s linear;
+}
+.declare-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+.declare-buttons .act-btn {
+  min-height: 52px;
+  font-size: 19px;
+  font-weight: 800;
+}
+.declare-pass {
+  background: rgba(255, 255, 255, 0.16) !important;
+}
+.app-shell.short-screen .declare-panel { padding: 10px; top: 5px; bottom: 5px; }
+.app-shell.short-screen .declare-panel h2 { font-size: 18px; margin-bottom: 3px; }
+.app-shell.short-screen .declare-current { margin-bottom: 7px; font-size: 12px; }
+.app-shell.short-screen .declare-options { margin-bottom: 7px; gap: 5px; }
+.app-shell.short-screen .declare-option { min-height: 32px; padding: 3px 9px; font-size: 14px; }
+.app-shell.short-screen .declare-countdown { margin-bottom: 4px; font-size: 12px; }
+.app-shell.short-screen .declare-progress { margin-bottom: 7px; }
+.app-shell.short-screen .declare-buttons { margin-top: 6px; }
+.app-shell.short-screen .declare-buttons .act-btn { min-height: 44px; font-size: 17px; }
+
+.setting-note {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* Points celebration */
+.score-celebration {
+  position: absolute;
+  left: 50%;
+  z-index: 90;
+  pointer-events: none;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 5px 14px;
+  border-radius: 14px;
+  background: rgba(12, 39, 26, 0.92);
+  border: 1px solid var(--gold);
+  color: #ffe28a;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  animation: score-pop 1.5s ease-out forwards;
+}
+.score-celebration strong {
+  font-size: 23px;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.score-celebration small { font-size: 11px; }
+.score-celebration .sparkle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  color: #ffe28a;
+  font-size: 13px;
+  line-height: 1;
+  animation: sparkle 0.9s ease-out forwards;
+}
+@keyframes score-pop {
+  0% { opacity: 0; transform: translate(-50%, 8px) scale(0.65); }
+  15% { opacity: 1; transform: translate(-50%, 0) scale(1.15); }
+  30% { transform: translate(-50%, -2px) scale(1); }
+  75% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -30px) scale(0.95); }
+}
+@keyframes sparkle {
+  0% { opacity: 0; transform: rotate(var(--angle)) translateX(12px); }
+  25% { opacity: 1; }
+  100% { opacity: 0; transform: rotate(var(--angle)) translateX(58px) scale(0.4); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .score-celebration { animation: none; }
+  .score-celebration .sparkle { display: none; }
+}
