@@ -30,6 +30,19 @@ const browser = await puppeteer.launch({
 });
 const errors = [];
 
+function placeCard(st, id, index) {
+  const deck = st.hand.dealDeck;
+  const i = deck.findIndex((c) => c.id === id);
+  if (i >= 0) {
+    [deck[i], deck[index]] = [deck[index], deck[i]];
+    return;
+  }
+  const k = st.hand.kitty.findIndex((c) => c.id === id);
+  assert.ok(k >= 0, "Missing fixture card " + id);
+  [st.hand.kitty[k], deck[index]] = [deck[index], st.hand.kitty[k]];
+  st.hand.originalKitty = [...st.hand.kitty];
+}
+
 function fixture() {
   // North starts the match as dealer, so South can bury or play depending on declaration.
   const m = createMatchState({ difficulty: "hard" });
@@ -40,10 +53,7 @@ function fixture() {
   // while keeping North as the existing dealer is unnecessary. Use South start.
   st.hand.dealStartSeat = 0;
   const deck = st.hand.dealDeck;
-  const move = (id, index) => {
-    const i = deck.findIndex((c) => c.id === id);
-    [deck[i], deck[index]] = [deck[index], deck[i]];
-  };
+  const move = (id, index) => placeCard(st, id, index);
   // Keep the opening cards free of level cards for a more typical screenshot.
   for (let index = 0; index < 8; index++) {
     const card = deck[index];
@@ -266,10 +276,8 @@ try {
       // South leads first, allowing the UI rejection of a disabled throw to be tested.
       saved.dealer = 0;
       saved.hand.dealer = 0;
-      const deck = saved.hand.dealDeck;
       for (const [id, index] of [["C-8-0", 64], ["C-10-0", 68], ["C-J-0", 72]]) {
-        const i = deck.findIndex((c) => c.id === id);
-        [deck[i], deck[index]] = [deck[index], deck[i]];
+        placeCard(saved, id, index);
       }
     }
     await openSaved(page, saved, true);
