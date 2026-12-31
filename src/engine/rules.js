@@ -287,6 +287,9 @@ export function applyDeclaration(matchState, decl) {
   const match = avail.find((o) => o.suit === decl.suit && o.strength === decl.strength);
   if (!match) return { ok: false, reason: "invalid_declaration" };
 
+  const previous = h.declaration;
+  match.overcall = !!previous && previous.seat !== match.seat;
+  h.declarationHistory = [...(h.declarationHistory || (previous ? [previous] : [])), match];
   h.declaration = match;
   h.trumpSuit = match.suit;
   // On round 1, whoever holds the winning declaration becomes dealer

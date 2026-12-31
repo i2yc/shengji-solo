@@ -231,7 +231,8 @@ try {
       } else if (reviewed % 2 === 0) {
         await page.click("#btnContinue");
       } else {
-        await page.click("#statusBanner");
+        const toastVisible = await page.$eval("#declarationToast", (e) => !e.classList.contains("hidden"));
+        await page.click(toastVisible ? "#declarationToast" : "#statusBanner");
       }
       await sleep(20);
       continue;

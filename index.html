@@ -43,6 +43,10 @@
       </div>
     </header>
 
+    <div class="trump-bar hidden" id="trumpBar">
+      <div id="trumpIndicator" class="trump-indicator"></div>
+    </div>
+
     <!-- Main Felt Table -->
     <main class="table-area" id="tableArea">
       <!-- Welcome / Start Overlay (shown only in idle phase) -->
@@ -75,7 +79,9 @@
             <span class="seat-diff" id="seatDiff2">普通</span>
             <span class="dealer-chip hidden" id="dealer2">庄</span>
             <span class="card-cnt" id="cnt2">25张</span>
+              <span class="winner-label hidden" id="winnerLabel2"></span>
           </div>
+          <div class="seat-declaration hidden" id="decl2"></div>
           <div class="trick-slot" id="slot2"></div>
         </div>
 
@@ -87,16 +93,20 @@
               <span class="seat-diff" id="seatDiff3">普通</span>
               <span class="dealer-chip hidden" id="dealer3">庄</span>
               <span class="card-cnt" id="cnt3">25张</span>
+              <span class="winner-label hidden" id="winnerLabel3"></span>
             </div>
-            <div class="trick-slot" id="slot3"></div>
+            <div class="seat-declaration hidden" id="decl3"></div>
+          <div class="trick-slot" id="slot3"></div>
           </div>
 
           <div class="center-zone">
             <div class="status-banner" id="statusBanner">准备发牌…</div>
+            <div class="declaration-toast hidden" id="declarationToast" role="status" aria-live="polite"></div>
             <div class="continue-controls hidden" id="continueControls">
               <button type="button" class="continue-btn" id="btnContinue">继续</button>
               <span class="continue-hint" id="continueHint">点击继续</span>
             </div>
+            <button type="button" id="btnManualDeclare" class="manual-declare hidden">亮主</button>
             <div class="error-toast hidden" id="errorToast" role="alert"></div>
           </div>
 
@@ -106,13 +116,20 @@
               <span class="seat-diff" id="seatDiff1">普通</span>
               <span class="dealer-chip hidden" id="dealer1">庄</span>
               <span class="card-cnt" id="cnt1">25张</span>
+              <span class="winner-label hidden" id="winnerLabel1"></span>
             </div>
-            <div class="trick-slot" id="slot1"></div>
+            <div class="seat-declaration hidden" id="decl1"></div>
+          <div class="trick-slot" id="slot1"></div>
           </div>
         </div>
 
         <!-- South Played Cards -->
         <div class="seat seat-south-play" id="seat0">
+          <div class="seat-tag">
+            <span class="seat-name" id="southTableName">你</span>
+            <span class="winner-label hidden" id="winnerLabel0"></span>
+          </div>
+          <div class="seat-declaration hidden" id="decl0"></div>
           <div class="trick-slot" id="slot0"></div>
         </div>
       </div>

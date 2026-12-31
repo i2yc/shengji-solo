@@ -1,4 +1,4 @@
-const CACHE_NAME = "shengji-solo-v3";
+const CACHE_NAME = "shengji-solo-v4";
 const ASSETS = [
   "./",
   "./index.html",

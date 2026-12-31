@@ -77,9 +77,7 @@ function celebratePoints(points, kitty = false) {
   const node = document.createElement("div");
   node.className = "score-celebration";
   node.setAttribute("role", "status");
-  const anchor = el("hudDefPts").getBoundingClientRect();
-  const app = el("app").getBoundingClientRect();
-  node.style.top = Math.round(anchor.bottom - app.top + 8) + "px";
+  node.style.top = "0";
   const label = document.createElement("strong");
   label.textContent = "+" + points + (lang === "zh" ? " 分" : " pts");
   node.appendChild(label);
@@ -95,7 +93,7 @@ function celebratePoints(points, kitty = false) {
     spark.style.setProperty("--angle", (i * 60) + "deg");
     node.appendChild(spark);
   }
-  el("app").appendChild(node);
+  el("trumpBar").appendChild(node);
   setTimeout(() => node.remove(), 1500);
 }
 
@@ -199,8 +197,9 @@ function completedTrickStatus() {
 // DOM refs
 const el = (id) => document.getElementById(id);
 
-function delay(ms) {
-  return new Promise((resolve) => setTimeout(resolve, FAST_MODE ? Math.min(ms, 8) : ms));
+async function delay(ms) {
+  await new Promise((resolve) => setTimeout(resolve, FAST_MODE ? Math.min(ms, 8) : ms));
+  if (manualPause) await waitForManualPause();
 }
 
 function saveState() {
@@ -334,6 +333,214 @@ function renderStaticTexts() {
   });
 }
 
+let declarationToastTimer = null;
+let manualPause = null;
+
+function declarerName(seat) {
+  return (lang === "zh" ? ["你", "东家", "对家", "西家"] : ["You", "East", "Partner", "West"])[seat];
+}
+
+function declarationAnnouncement(d) {
+  if (lang === "zh") {
+    return declarerName(d.seat) + (d.overcall ? "反主 " : "亮主 ") + suitShort(d.suit);
+  }
+  return declarerName(d.seat) + (d.overcall ? " overcalled " : " declared ") + suitShort(d.suit);
+}
+
+function showDeclarationToast(message) {
+  const toast = el("declarationToast");
+  toast.textContent = message;
+  toast.classList.remove("hidden");
+  document.querySelector(".center-zone").classList.add("has-toast");
+  clearTimeout(declarationToastTimer);
+  declarationToastTimer = setTimeout(clearDeclarationToast, 2200);
+}
+
+function clearDeclarationToast() {
+  clearTimeout(declarationToastTimer);
+  const toast = el("declarationToast");
+  if (toast) toast.classList.add("hidden");
+  document.querySelector(".center-zone")?.classList.remove("has-toast");
+}
+
+function makeDeclarationCards(d) {
+  const box = document.createElement("div");
+  box.className = "declaration-cards";
+  for (const c of d.cards) {
+    const card = renderMiniCard(c, state.hand.levelRank, state.hand.trumpSuit);
+    card.setAttribute("aria-label", formatCardShort(c, lang));
+    box.appendChild(card);
+  }
+  return box;
+}
+
+function inDeclaringPhase() {
+  return state.phase === "dealing" || state.phase === "declare_wait";
+}
+
+function renderDeclarationInfo() {
+  const h = state.hand;
+  const active = state.phase !== "idle" && !!h;
+  const bar = el("trumpBar");
+  bar.classList.toggle("hidden", !active);
+  if (!active) {
+    clearDeclarationToast();
+    return;
+  }
+
+  let text;
+  if (h.declaration) {
+    const who = declarerName(h.declaration.seat);
+    text = lang === "zh"
+      ? "主：" + suitShort(h.trumpSuit) + " · " + who + "亮"
+      : "Trump: " + suitShort(h.trumpSuit) + " · " + who + " declared";
+  } else if (h.fallbackFlip) {
+    text = lang === "zh"
+      ? "主：" + suitShort(h.trumpSuit) + " · 翻底牌定主"
+      : "Trump: " + suitShort(h.trumpSuit) + " · flipped from kitty";
+  } else {
+    text = lang === "zh" ? "主：尚未亮主" : "Trump: not declared yet";
+  }
+  const indicator = el("trumpIndicator");
+  indicator.textContent = (lang === "zh" ? "打 " : "Level ") + h.levelRank + " · " + text;
+
+  const manual = el("btnManualDeclare");
+  const declaring = inDeclaringPhase();
+  manual.classList.toggle("hidden", !declaring);
+  const available = declaring && getAvailableDeclarations(h.hands[0], h.levelRank, h.declaration, 0).length > 0;
+  manual.classList.toggle("available", available);
+  manual.textContent = lang === "zh" ? "亮主" : "Declare";
+
+  // Show declarations beside their players. During play, keep the winning
+  // declaration visible and leave the remaining space for played cards.
+  const history = inDeclaringPhase()
+    ? (h.declarationHistory || (h.declaration ? [h.declaration] : []))
+    : (h.declaration ? [h.declaration] : []);
+  for (let s = 0; s < 4; s++) {
+    const box = el("decl" + s);
+    box.innerHTML = "";
+    const d = [...history].reverse().find((item) => item.seat === s);
+    box.classList.toggle("hidden", !d);
+    el("seat" + s).classList.toggle("has-declaration", !!d);
+    if (d) {
+      const current = !!h.declaration && h.declaration.seat === s;
+      box.classList.toggle("previous", !current);
+      const label = document.createElement("span");
+      label.className = "declaration-label";
+      label.textContent = declarationAnnouncement(d);
+      box.appendChild(label);
+      box.appendChild(makeDeclarationCards(d));
+      if (!current) {
+        const previous = document.createElement("span");
+        previous.className = "declaration-previous";
+        previous.textContent = lang === "zh" ? "已被反主" : "Overcalled";
+        // Keep the accessible title without taking another row.
+        box.title = previous.textContent;
+        box.setAttribute("aria-label", label.textContent + " — " + previous.textContent);
+      } else {
+        box.removeAttribute("title");
+        box.removeAttribute("aria-label");
+      }
+    }
+  }
+}
+
+// Fit every played card into its own seat's area while keeping both the rank
+// and suit of each upper-left index exposed.
+let cardMeasureContext = null;
+
+function sizeTableRows() {
+  const grid = el("feltGrid");
+  if (!state.hand || state.phase === "idle") return;
+  grid.style.removeProperty("grid-template-rows");
+  const plays = displayedTrickPlays || state.hand.currentTrick;
+  for (let seat = 0; seat < 4; seat++) {
+    const entry = plays.find((p) => p.seat === seat);
+    const count = entry ? entry.cards.length : 0;
+    el("seat" + seat).classList.toggle("large-play", count >= 8);
+  }
+}
+
+function fitTableCards() {
+  sizeTableRows();
+  if (!cardMeasureContext) cardMeasureContext = document.createElement("canvas").getContext("2d");
+  const measureContext = cardMeasureContext;
+  if (state.phase === "idle") return;
+  for (let s = 0; s < 4; s++) {
+    const slot = el("slot" + s);
+    const fan = slot && slot.querySelector(".played-cards");
+    if (!fan) continue;
+    const cards = [...fan.children];
+    const n = cards.length;
+    const style = getComputedStyle(slot);
+    const W = Math.max(1, slot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
+    const H = Math.max(1, slot.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom));
+
+    let chosen = null;
+    for (let font = 16; font >= 8 && !chosen; font--) {
+      const cw = Math.max(24, Math.min(40, Math.round(font * 2.65)));
+      const heights = [...new Set([
+        Math.max(font * 2 + 12, Math.round(cw * 1.30)),
+        font * 2 + 9,
+      ])];
+      measureContext.font = "800 " + font + "px " + getComputedStyle(document.body).fontFamily;
+      let textWidth = 0;
+      for (const card of cards) {
+        for (const index of card.querySelectorAll(".mc-rank, .mc-suit")) {
+          textWidth = Math.max(textWidth, measureContext.measureText(index.textContent).width);
+        }
+      }
+      const expose = Math.ceil(textWidth + 8);
+      for (const ch of heights) {
+        const maxPerRow = W < cw ? 1 : Math.floor((W - cw) / Math.min(expose, cw)) + 1;
+        const minRows = Math.ceil(n / Math.max(1, maxPerRow));
+        for (let rows = minRows; rows <= Math.max(minRows, Math.min(n, minRows + 3)); rows++) {
+          const cols = Math.ceil(n / rows);
+          const actualRows = Math.ceil(n / cols);
+          const indexHeight = font * 2 + 8;
+          let rowStep = ch + 3;
+          let height = actualRows * ch + (actualRows - 1) * 3;
+          if (height > H && actualRows > 1) {
+            rowStep = (H - ch) / (actualRows - 1);
+            height = H;
+            if (rowStep < indexHeight) continue;
+          }
+          if (height <= H && cw <= W) {
+            const step = cols === 1 ? 0 : Math.min(Math.max(expose, cw * 0.72), (W - cw) / (cols - 1));
+            chosen = { font, cw, ch, cols, rows: actualRows, step, rowStep, height };
+            break;
+          }
+        }
+        if (chosen) break;
+      }
+    }
+
+    if (!chosen) {
+      // Extremely large throws: reduce the whole fan only after using multiple rows.
+      const cols = Math.ceil(Math.sqrt(n * Math.max(1, W / Math.max(1, H)) / 0.76));
+      const rows = Math.ceil(n / cols);
+      const cw = Math.min(W / (1 + (cols - 1) * 0.62), H / rows / 1.3);
+      const ch = cw * 1.3;
+      chosen = { font: Math.max(7, Math.floor(cw / 2.85)), cw, ch, cols, rows,
+        step: cw * 0.62, rowStep: ch, height: rows * ch };
+    }
+
+    const c = chosen;
+    const usedCols = Math.min(n, c.cols);
+    const width = c.cw + (usedCols - 1) * c.step;
+    fan.style.width = width + "px";
+    fan.style.height = c.height + "px";
+    cards.forEach((card, i) => {
+      card.style.width = c.cw + "px";
+      card.style.height = c.ch + "px";
+      card.style.left = (i % c.cols) * c.step + "px";
+      card.style.top = Math.floor(i / c.cols) * c.rowStep + "px";
+      card.style.zIndex = String(i + 1);
+      card.style.setProperty("--table-font", c.font + "px");
+    });
+  }
+}
+
 function renderAll() {
   renderStaticTexts();
 
@@ -359,6 +566,7 @@ function renderAll() {
     el("hudTrump").classList.remove("suit-red");
     el("valDefPts").textContent = "0";
   }
+  renderDeclarationInfo();
 
   // Welcome vs Active Table
   const isIdle = state.phase === "idle";
@@ -375,7 +583,7 @@ function renderAll() {
   // Seat headers & card counts
   for (let s = 0; s < 4; s++) {
     const nameEl = el(`seatName${s}`);
-    if (nameEl) nameEl.textContent = seatName(s);
+    if (nameEl) nameEl.textContent = lang === "en" ? declarerName(s) : seatName(s);
     const diffEl = el(`seatDiff${s}`);
     if (diffEl) {
       const d = getSeatDifficulty(state.settings, s);
@@ -398,29 +606,26 @@ function renderAll() {
 
   // Trick slots
   const activePlays = displayedTrickPlays || h.currentTrick;
+  el("southTableName").textContent = lang === "zh" ? "你" : "You";
   for (let s = 0; s < 4; s++) {
     const slot = el("slot" + s);
     slot.innerHTML = "";
     const winner = !!displayedTrickPlays && h.lastTrick.winnerSeat === s;
     slot.classList.toggle("winning-slot", winner);
+    const label = el("winnerLabel" + s);
+    label.classList.toggle("hidden", !winner);
+    label.textContent = lang === "zh" ? "★ 赢" : "★ Won";
     const entry = activePlays.find((p) => p.seat === s);
     if (entry) {
       const cards = document.createElement("div");
       cards.className = "played-cards";
-      const maxWidth = (s === 1 || s === 3) ? (Math.min(window.innerWidth, 560) * 0.31 - 14) : Math.min(window.innerWidth, 560) - 40;
-      const visible = entry.cards.length > 1 ? Math.min(22, Math.max(3, (maxWidth - 36) / (entry.cards.length - 1))) : 36;
       for (const c of entry.cards) {
         const card = renderMiniCard(c, h.levelRank, h.trumpSuit);
-        card.style.setProperty("--played-margin", Math.min(0, visible - 36) + "px");
+        card.dataset.cardId = c.id;
+        card.setAttribute("aria-label", formatCardShort(c, lang));
         cards.appendChild(card);
       }
       slot.appendChild(cards);
-      if (winner) {
-        const label = document.createElement("span");
-        label.className = "winner-label";
-        label.textContent = lang === "zh" ? "★ 赢" : "★ Won";
-        slot.appendChild(label);
-      }
     }
   }
 
@@ -433,7 +638,7 @@ function renderAll() {
     statusText = completedTrickStatus();
     el("btnContinue").textContent = lang === "zh" ? "继续" : "Continue";
     el("continueHint").textContent = lang === "zh"
-      ? (canContinueDirectly() ? "点击继续，或直接出牌" : "点击继续")
+      ? (canContinueDirectly() ? "点击继续，\u200b或直接出牌" : "点击继续")
       : (canContinueDirectly() ? "Tap to continue, or lead now" : "Tap to continue");
   }
 
@@ -444,6 +649,7 @@ function renderAll() {
   // Action bar & Hand
   renderActionButtons();
   renderPlayerHand();
+  fitTableCards();
 }
 
 function renderActionButtons() {
@@ -579,11 +785,10 @@ function playerDeclarations() {
 }
 
 function announceDeclaration(decl) {
-  setStatus(t(lang, "statusDeclared", {
-    seat: seatName(decl.seat),
-    suit: suitLabel(decl.suit),
-    kind: STRINGS[lang].kindLabels[decl.kind],
-  }));
+  const d = state.hand.declaration || decl;
+  const message = declarationAnnouncement(d);
+  setStatus(message);
+  showDeclarationToast(message);
 }
 
 function cancelDeclareWindow() {
@@ -601,7 +806,13 @@ function finishDeclareWindow(choice) {
 
 function clearDeclarePanel() {
   const panel = el("declarePanel");
-  if (panel) panel.remove();
+  if (panel) {
+    const manual = el("btnManualDeclare");
+    if (manual && panel.contains(manual)) {
+      document.querySelector(".center-zone").insertBefore(manual, el("errorToast"));
+    }
+    panel.remove();
+  }
   el("tableArea").classList.remove("declaring");
 }
 
@@ -619,6 +830,10 @@ function updateDeclareCountdown() {
   const w = declareWindow;
   const node = el("declareCountdown");
   if (!w || !node) return;
+  if (w.manual) {
+    node.textContent = lang === "zh" ? "已暂停，点选要亮的牌，或取消继续" : "Paused. Tap an option to declare, or cancel to continue";
+    return;
+  }
   if (w.final) {
     node.textContent = lang === "zh" ? "不限时，等你决定" : "Take your time — no time limit";
   } else {
@@ -672,11 +887,22 @@ function renderDeclareWindow() {
     : overcall
       ? (lang === "zh" ? "你可以反主" : "You can overcall")
       : (lang === "zh" ? "你可以亮主" : "You can declare trump");
-  panel.appendChild(title);
+  const heading = document.createElement("div");
+  heading.className = "declare-heading";
+  if (w.manual) title.textContent = lang === "zh" ? "选择要亮的牌" : "Choose a declaration";
+  heading.appendChild(title);
+  heading.appendChild(el("btnManualDeclare"));
+  panel.appendChild(heading);
 
   const current = document.createElement("div");
   current.className = "declare-current";
-  current.textContent = currentDeclarationText() + " · " + (lang === "zh" ? "打 " : "Level ") + state.hand.levelRank;
+  const d = state.hand.declaration;
+  const description = document.createElement("span");
+  description.textContent = d
+    ? declarationAnnouncement(d) + " · " + (lang === "zh" ? "打 " : "Level ") + state.hand.levelRank
+    : currentDeclarationText() + " · " + (lang === "zh" ? "打 " : "Level ") + state.hand.levelRank;
+  current.appendChild(description);
+  if (d) current.appendChild(makeDeclarationCards(d));
   panel.appendChild(current);
 
   const options = document.createElement("div");
@@ -690,6 +916,10 @@ function renderDeclareWindow() {
     b.textContent = declarationLabel(opt);
     b.addEventListener("click", () => {
       if (declareWindow !== w) return;
+      if (w.manual) {
+        finishDeclareWindow({ type: "declare", option: opt });
+        return;
+      }
       w.selected = i;
       options.querySelectorAll("button").forEach((button, j) => {
         button.classList.toggle("active", j === i);
@@ -706,7 +936,7 @@ function renderDeclareWindow() {
   countdown.id = "declareCountdown";
   countdown.className = "declare-countdown";
   panel.appendChild(countdown);
-  if (!w.final) {
+  if (!w.final && !w.manual) {
     const track = document.createElement("div");
     track.className = "declare-progress";
     const bar = document.createElement("div");
@@ -735,15 +965,96 @@ function renderDeclareWindow() {
   pass.addEventListener("click", () => {
     if (declareWindow === w) finishDeclareWindow({ type: "pass" });
   });
-  buttons.appendChild(confirm);
-  buttons.appendChild(pass);
+  if (w.manual) {
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.id = "btnDeclareCancel";
+    cancel.className = "act-btn declare-pass";
+    cancel.textContent = lang === "zh" ? "取消" : "Cancel";
+    cancel.addEventListener("click", () => {
+      if (declareWindow !== w) return;
+      if (w.switched && w.final) {
+        w.manual = false;
+        w.switched = false;
+        renderDeclareWindow();
+      } else {
+        finishDeclareWindow({ type: "cancel" });
+      }
+    });
+    buttons.classList.add("single-action");
+    buttons.appendChild(cancel);
+  } else {
+    buttons.appendChild(confirm);
+    buttons.appendChild(pass);
+  }
   panel.appendChild(buttons);
   el("tableArea").classList.add("declaring");
   el("tableArea").appendChild(panel);
   updateDeclareCountdown();
 }
 
+async function waitForManualPause() {
+  while (manualPause) await manualPause;
+}
+
+function openManualDeclaration() {
+  if (!inDeclaringPhase() || !state.hand) return;
+  const options = playerDeclarations();
+  if (!options.length) {
+    showError(lang === "zh" ? "现在没有可亮的牌" : "Nothing to declare yet");
+    return;
+  }
+  clearError();
+  if (declareWindow) {
+    declareWindow.switched = declareWindow.switched || !declareWindow.manual;
+    declareWindow.manual = true;
+    declareWindow.options = options;
+    declareWindow.selected = preferredDeclaration(options);
+    renderDeclareWindow();
+    return;
+  }
+
+  const token = runToken;
+  const h = state.hand;
+  const previousPending = h.pendingDeclaration || null;
+  let release;
+  manualPause = new Promise((resolve) => { release = resolve; });
+  const final = state.phase === "declare_wait";
+  h.pendingDeclaration = final ? "final" : "deal";
+
+  const choicePromise = new Promise((resolve) => {
+    declareWindow = {
+      token, options, final, resolve, manual: true,
+      selected: preferredDeclaration(options),
+      remaining: DECLARE_WINDOW_MS,
+      last: Date.now(),
+      interval: null,
+    };
+  });
+  saveState();
+  renderAll();
+
+  choicePromise.then((choice) => {
+    if (token === runToken && state.hand === h && choice) {
+      h.pendingDeclaration = previousPending;
+      if (choice.type === "declare") {
+        const res = applyDeclaration(state, choice.option);
+        if (res.ok) announceDeclaration(choice.option);
+      }
+      h.seenDeclarations = [...new Set([...(h.seenDeclarations || []), ...options.map(declarationKey)])];
+      if (choice.type === "declare") {
+        h.seenDeclarations = [...new Set([...h.seenDeclarations, ...playerDeclarations().map(declarationKey)])];
+      }
+      saveState();
+    }
+    manualPause = null;
+    release();
+    if (token === runToken) renderAll();
+  });
+}
+
 async function askPlayerDeclaration(token, final = false) {
+  if (manualPause) await waitForManualPause();
   if (token !== runToken) return false;
   const options = playerDeclarations();
   if (!options.length) return false;
@@ -772,7 +1083,7 @@ async function askPlayerDeclaration(token, final = false) {
           return;
         }
         // Freeze the countdown while reading settings/rules or while the app is hidden.
-        if (!document.hidden && el("modalBackdrop").classList.contains("hidden")) {
+        if (!w.manual && !document.hidden && el("modalBackdrop").classList.contains("hidden")) {
           w.remaining -= elapsed;
         }
         if (w.remaining <= 0) finishDeclareWindow({ type: "timeout" });
@@ -802,6 +1113,7 @@ function botDeclaration(seat) {
 }
 
 async function applyBotDeclaration(token, seat, deferred = false) {
+  if (manualPause) await waitForManualPause();
   if (token !== runToken) return false;
   const decl = botDeclaration(seat);
   if (!decl) return true;
@@ -836,6 +1148,7 @@ async function beginNewHand() {
   cancelPendingContinue();
   cancelDeclareWindow();
   clearCelebrations();
+  clearDeclarationToast();
   state.awaitingTrickContinue = false;
   selectedIds.clear();
   displayedTrickPlays = null;
@@ -867,6 +1180,7 @@ async function runDeal(token, fresh = false) {
   }
 
   while (h.dealIndex < 100) {
+    if (manualPause) await waitForManualPause();
     if (token !== runToken) return;
     const { seat } = dealOneCard(state);
     const lastCard = h.dealIndex >= 100;
@@ -900,9 +1214,12 @@ async function runDeal(token, fresh = false) {
 }
 
 async function finishDeclarations(token) {
+  if (manualPause) await waitForManualPause();
+  if (token !== runToken) return;
   const h = state.hand;
   state.phase = "declare_wait";
   saveState();
+  renderAll();
 
   // Judy always gets an untimed final decision before the bots finalize.
   if (h.pendingDeclaration === "final" || !h.finalDeclarationDone) {
@@ -936,7 +1253,7 @@ async function finishDeclarations(token) {
 }
 
 async function proceedToKitty(token) {
-
+  if (manualPause) await waitForManualPause();
   if (token !== runToken) return;
   finalizeDeclarationAndGiveKitty(state);
   const h = state.hand;
@@ -1531,10 +1848,25 @@ function syncVisibleViewport() {
   app.classList.toggle("short-screen", height <= 720);
   app.classList.toggle("very-short-screen", height <= 600);
 }
+el("btnManualDeclare").addEventListener("click", (event) => {
+  event.stopPropagation();
+  openManualDeclaration();
+});
 window.addEventListener("resize", () => {
   syncVisibleViewport();
-  if (state.phase !== "idle") renderPlayerHand();
+  if (state.phase !== "idle") {
+    renderPlayerHand();
+    fitTableCards();
+  }
 });
+if (window.ResizeObserver) {
+  let fitFrame = 0;
+  const observer = new ResizeObserver(() => {
+    cancelAnimationFrame(fitFrame);
+    fitFrame = requestAnimationFrame(fitTableCards);
+  });
+  for (let s = 0; s < 4; s++) observer.observe(el("slot" + s));
+}
 if (window.visualViewport) {
   window.visualViewport.addEventListener("resize", syncVisibleViewport);
 }
