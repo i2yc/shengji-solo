@@ -21,6 +21,13 @@ import {
 } from "../engine/patterns.js";
 import { getAvailableDeclarations } from "../engine/rules.js";
 import { buildTracker } from "./tracker.js";
+import {
+  chooseKittyBurialPIMC,
+  choosePlayPIMC,
+  createBurialSearch,
+  createPlaySearch,
+  runSearchAsync,
+} from "./pimc.js";
 
 export function getSeatDifficulty(settings, seat) {
   if (settings && settings.perSeatDifficulty && settings.perSeatDifficulty[seat]) {
@@ -118,7 +125,7 @@ export function chooseDeclaration(matchState, seat, difficulty = "normal", rng =
 // 2. Kitty Burial (扣底)
 // ---------------------------------------------------------------------------
 
-export function chooseKittyBurial(matchState, seat, difficulty = "normal") {
+export function chooseKittyBurialHeuristic(matchState, seat, difficulty = "normal") {
   const h = matchState.hand;
   const hand = [...h.hands[seat]];
   const { levelRank, trumpSuit } = h;
@@ -161,7 +168,7 @@ export function chooseKittyBurial(matchState, seat, difficulty = "normal") {
     for (const vc of voidCandidates) {
       if (buried.length + vc.cards.length <= 8 && vc.cards.filter((c) => c.rank === "A").length === 0) {
         // Voiding a short suit with <= 15 pts is usually strong
-        if (totalPoints(vc.cards) <= (difficulty === "hard" ? 20 : 10)) {
+        if (totalPoints(vc.cards) <= (difficulty !== "easy" ? 20 : 10)) {
           for (const c of vc.cards) {
             buried.push(c);
             usedIds.add(c.id);
@@ -189,7 +196,7 @@ export function chooseKittyBurial(matchState, seat, difficulty = "normal") {
       if (trump) sc += 200 + cardPower(c, levelRank, trumpSuit);
       else sc += cardPower(c, levelRank, trumpSuit) * 2;
       // Avoid burying points (unless forced)
-      sc += cardPoints(c) * (difficulty === "hard" ? 4.5 : 3.5);
+      sc += cardPoints(c) * (difficulty !== "easy" ? 4.5 : 3.5);
       // Avoid breaking pairs in non-voided suits
       if (pairIds.has(c.id)) sc += 25;
       // Keep Aces and Kings
@@ -209,6 +216,28 @@ export function chooseKittyBurial(matchState, seat, difficulty = "normal") {
     buried.push(remaining.shift());
   }
   return buried.slice(0, 8);
+}
+
+export function createHardBurialSearch(matchState, seat, rng = Math.random, opts = {}) {
+  const base = chooseKittyBurialHeuristic(matchState, seat, "hard");
+  return createBurialSearch(matchState, seat, base, rng, opts);
+}
+
+export function chooseKittyBurial(matchState, seat, difficulty = "normal", rng = Math.random, opts = {}) {
+  const base = chooseKittyBurialHeuristic(matchState, seat, difficulty);
+  if (difficulty === "hard") {
+    return chooseKittyBurialPIMC(matchState, seat, base, rng, opts);
+  }
+  return base;
+}
+
+export async function chooseKittyBurialAsync(matchState, seat, difficulty = "normal", rng = Math.random, opts = {}) {
+  const base = chooseKittyBurialHeuristic(matchState, seat, difficulty);
+  if (difficulty === "hard") {
+    const search = createBurialSearch(matchState, seat, base, rng, opts);
+    return runSearchAsync(search, { budgetMs: opts.budgetMs != null ? opts.budgetMs : 30, chunkMs: opts.chunkMs || 8 });
+  }
+  return base;
 }
 
 // ---------------------------------------------------------------------------
@@ -252,11 +281,11 @@ function chooseLead(matchState, seat, difficulty, rng) {
 
 
 
-  const tracker = difficulty === "hard" ? buildTracker(h, seat) : null;
+  const tracker = difficulty !== "easy" ? buildTracker(h, seat) : null;
   const sideSuits = REGULAR_SUITS.filter((s) => s !== trumpSuit && bySuit[s].length > 0);
 
   // Hard: check for guaranteed-safe high throws (甩牌) in side suits or trump!
-  if (difficulty === "hard" && tracker && (!matchState.settings || matchState.settings.allowThrows !== false)) {
+  if (difficulty !== "easy" && tracker && (!matchState.settings || matchState.settings.allowThrows !== false)) {
     for (const s of [...sideSuits, "TRUMP"]) {
       const cards = bySuit[s];
       if (cards.length < 2) continue;
@@ -287,7 +316,7 @@ function chooseLead(matchState, seat, difficulty, rng) {
       const isT = s === "TRUMP";
       const pts = totalPoints(comp.cards);
 
-      if (difficulty === "hard" && tracker) {
+      if (difficulty !== "easy" && tracker) {
         const isTop = tracker.isComponentTopInSuit(comp, s);
         const oppVoid = !isT && oppSeats.some((o) => tracker.isVoid(o, s));
         const partnerVoid = !isT && tracker.isVoid(partnerSeat, s);
@@ -347,7 +376,7 @@ function chooseLead(matchState, seat, difficulty, rng) {
       else if (earlyLead && jokerGroup) score -= 70;
       else if (earlyLead && isT && comp.type === "single" && comp.topPower >= 70) score -= 45;
       if (!isT && comp.cards.every((c) => c.rank === "A")) score += earlyLead ? 48 : 16;
-      if (!isT && amDealerTeam && earlyLead && (comp.cards.every((c) => c.rank === "A") || (difficulty === "hard" && tracker && tracker.isComponentTopInSuit(comp, s)))) score += 22;
+      if (!isT && amDealerTeam && earlyLead && (comp.cards.every((c) => c.rank === "A") || (difficulty !== "easy" && tracker && tracker.isComponentTopInSuit(comp, s)))) score += 22;
       if (isT && !amDealerTeam && earlyLead && !singleJokerLead) score -= 8;
       if (isT && amDealerTeam && earlyLead && comp.type !== "single" && !jokerGroup) score += 12;
       candidates.push({ comp, score });
@@ -608,16 +637,16 @@ function chooseFollow(matchState, seat, difficulty, rng) {
   }
 
   const myTeam = seat % 2;
-  const isLastToAct = currentTrick.length === 3;
+  const isLastToAct = currentTrick.length === h.hands.length - 1;
   const isLastTrick = hand.length === leadCards.length;
   const curEval = evaluateTrickWinner(currentTrick, levelRank, trumpSuit);
   const partnerCurrentlyWinning = curEval.winnerSeat % 2 === myTeam;
   const pointsOnTable = currentTrick.reduce((s, p) => s + totalPoints(p.cards), 0);
-  const tracker = difficulty === "hard" ? buildTracker(h, seat) : null;
+  const tracker = difficulty !== "easy" ? buildTracker(h, seat) : null;
 
   // Check if partner's current win is likely secure against remaining players behind
   let partnerSecure = partnerCurrentlyWinning && isLastToAct;
-  if (partnerCurrentlyWinning && !isLastToAct && difficulty === "hard" && tracker) {
+  if (partnerCurrentlyWinning && !isLastToAct && difficulty !== "easy" && tracker) {
     const winPlay = curEval.winningPlay;
     const winSuit = effectiveSuit(winPlay.cards[0], levelRank, trumpSuit);
     const winComps = decomposeSuitCards(winPlay.cards, levelRank, trumpSuit);
@@ -666,12 +695,12 @@ function chooseFollow(matchState, seat, difficulty, rng) {
         // Last trick is HUGE because of kitty multiplier!
         score += 150;
       }
-      score += 45 + totalTrickPts * (difficulty === "hard" ? 3.5 : 2.5);
+      score += 45 + totalTrickPts * (difficulty !== "easy" ? 3.5 : 2.5);
       // Prefer winning with the MINIMUM necessary power (don't waste Big Joker on a 5)
       score -= avgPower * 0.8;
       // If we are trumping a 0-point trick early, be conservative
       if (iWin && simEval.trumped && totalTrickPts === 0 && !isLastTrick) {
-        score -= difficulty === "hard" ? 35 : 20;
+        score -= difficulty !== "easy" ? 35 : 20;
       }
       // If partner was already winning and we overtook, mild penalty unless necessary
       if (partnerCurrentlyWinning && iWin) {
@@ -681,7 +710,7 @@ function chooseFollow(matchState, seat, difficulty, rng) {
       if (iWin) score += candPts * 2.5;
     } else {
       // Opponent is winning -> dump lowest non-point, non-trump cards!
-      score -= candPts * (difficulty === "hard" ? 8 : 6);
+      score -= candPts * (difficulty !== "easy" ? 8 : 6);
       score -= candTrumps * 25;
       score -= avgPower * 0.9;
     }
@@ -707,7 +736,7 @@ function chooseFollow(matchState, seat, difficulty, rng) {
 // Public entry point
 // ---------------------------------------------------------------------------
 
-export function choosePlay(matchState, seat, difficulty = "normal", rng = Math.random) {
+export function choosePlayHeuristic(matchState, seat, difficulty = "normal", rng = Math.random) {
   const h = matchState.hand;
   if (!h || h.currentTurn !== seat) return null;
   const hand = h.hands[seat];
@@ -730,4 +759,26 @@ export function choosePlay(matchState, seat, difficulty = "normal", rng = Math.r
     if (v.legal) return pick;
     return buildLegalFollow(hand, leadCards, h.levelRank, h.trumpSuit, false);
   }
+}
+
+export function createHardPlaySearch(matchState, seat, rng = Math.random, opts = {}) {
+  const base = choosePlayHeuristic(matchState, seat, "hard", rng);
+  return createPlaySearch(matchState, seat, base, rng, opts);
+}
+
+export function choosePlay(matchState, seat, difficulty = "normal", rng = Math.random, opts = {}) {
+  const base = choosePlayHeuristic(matchState, seat, difficulty, rng);
+  if (difficulty === "hard") {
+    return choosePlayPIMC(matchState, seat, base, rng, opts);
+  }
+  return base;
+}
+
+export async function choosePlayAsync(matchState, seat, difficulty = "normal", rng = Math.random, opts = {}) {
+  const base = choosePlayHeuristic(matchState, seat, difficulty, rng);
+  if (difficulty === "hard") {
+    const search = createPlaySearch(matchState, seat, base, rng, opts);
+    return runSearchAsync(search, { budgetMs: opts.budgetMs != null ? opts.budgetMs : 25, chunkMs: opts.chunkMs || 8 });
+  }
+  return base;
 }

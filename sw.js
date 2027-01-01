@@ -1,4 +1,4 @@
-const CACHE_NAME = "shengji-solo-v5";
+const CACHE_NAME = "shengji-solo-v6";
 const ASSETS = [
   "./",
   "./index.html",
@@ -9,6 +9,7 @@ const ASSETS = [
   "./src/engine/rules.js",
   "./src/engine/index.js",
   "./src/ai/tracker.js",
+  "./src/ai/pimc.js",
   "./src/ai/bot.js",
   "./src/ai/index.js",
   "./src/i18n/strings.js",

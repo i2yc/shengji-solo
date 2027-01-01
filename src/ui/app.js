@@ -23,8 +23,9 @@ import {
 } from "../engine/rules.js";
 import {
   chooseDeclaration,
-  chooseKittyBurial,
+  chooseKittyBurialAsync,
   choosePlay,
+  choosePlayAsync,
   getSeatDifficulty,
 } from "../ai/bot.js";
 import { STRINGS, t } from "../i18n/strings.js";
@@ -1282,7 +1283,8 @@ async function proceedToKitty(token) {
     await delay(650);
     if (token !== runToken) return;
     const diff = getSeatDifficulty(state.settings, h.dealer);
-    const buried = chooseKittyBurial(state, h.dealer, diff);
+    const buried = await chooseKittyBurialAsync(state, h.dealer, diff, Math.random, { budgetMs: 40, chunkMs: 8 });
+    if (token !== runToken) return;
     applyKittyBurial(state, buried);
     saveState();
     await advanceTurnLoop(token);
@@ -1322,7 +1324,9 @@ async function onPlayerBury() {
 function onHint() {
   const h = state.hand;
   if (!h || state.phase !== "playing" || h.currentTurn !== 0) return;
-  const suggestion = choosePlay(state, 0, "hard");
+  // Synchronous Hard suggestion (measured well under the phone budget), so the
+  // selection is applied before the player can tap Play.
+  const suggestion = choosePlay(state, 0, "hard", Math.random, { budgetMs: 40 });
   if (suggestion && suggestion.length > 0) {
     selectedIds = new Set(suggestion.map((c) => c.id));
     clearError();
@@ -1386,7 +1390,8 @@ async function advanceTurnLoop(token) {
     if (token !== runToken) return;
 
     const diff = getSeatDifficulty(state.settings, turn);
-    const cards = choosePlay(state, turn, diff);
+    const cards = await choosePlayAsync(state, turn, diff, Math.random, { budgetMs: 35, chunkMs: 8 });
+    if (token !== runToken) return;
     const res = executePlay(state, turn, cards);
     playMoveEffects(res);
     if (!res.ok) {
