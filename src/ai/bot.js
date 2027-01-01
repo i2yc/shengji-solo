@@ -231,13 +231,26 @@ function chooseLead(matchState, seat, difficulty, rng) {
   const nonEmptySuits = Object.keys(bySuit).filter((s) => bySuit[s].length > 0);
 
   if (difficulty === "easy") {
-    // Pick a random suit and play either a pair or a single
-    const suit = nonEmptySuits[Math.floor(rng() * nonEmptySuits.length)];
-    const comps = decomposeSuitCards(bySuit[suit], levelRank, trumpSuit);
-    const simple = comps.filter((c) => c.type === "single" || c.type === "pair");
-    const pick = simple.length > 0 ? simple[Math.floor(rng() * simple.length)] : comps[0];
-    return pick.cards;
+    // Random, but do not throw away a single joker or top trump while other leads exist.
+    const pool = [];
+    for (const s of nonEmptySuits) {
+      const comps = decomposeSuitCards(bySuit[s], levelRank, trumpSuit);
+      for (const c of comps) {
+        if (c.type === "single" || c.type === "pair") pool.push({ s, c });
+      }
+    }
+    const safe = pool.filter(({ s, c }) => {
+      if (hand.length <= 4) return true;
+      const joker = c.cards.every((card) => card.rank === "BJ" || card.rank === "SJ");
+      const topTrump = s === "TRUMP" && c.type === "single" && c.topPower >= 70;
+      return !joker && !topTrump;
+    });
+    const choices = safe.length > 0 ? safe : pool;
+    if (choices.length === 0) return [hand[0]];
+    return choices[Math.floor(rng() * choices.length)].c.cards;
   }
+
+
 
   const tracker = difficulty === "hard" ? buildTracker(h, seat) : null;
   const sideSuits = REGULAR_SUITS.filter((s) => s !== trumpSuit && bySuit[s].length > 0);
@@ -327,6 +340,16 @@ function chooseLead(matchState, seat, difficulty, rng) {
         }
       }
 
+      const earlyLead = hand.length > 6;
+      const singleJokerLead = comp.type === "single" && (comp.cards[0].rank === "BJ" || comp.cards[0].rank === "SJ");
+      const jokerGroup = comp.cards.every((c) => c.rank === "BJ" || c.rank === "SJ");
+      if (earlyLead && singleJokerLead) score -= 120;
+      else if (earlyLead && jokerGroup) score -= 70;
+      else if (earlyLead && isT && comp.type === "single" && comp.topPower >= 70) score -= 45;
+      if (!isT && comp.cards.every((c) => c.rank === "A")) score += earlyLead ? 48 : 16;
+      if (!isT && amDealerTeam && earlyLead && (comp.cards.every((c) => c.rank === "A") || (difficulty === "hard" && tracker && tracker.isComponentTopInSuit(comp, s)))) score += 22;
+      if (isT && !amDealerTeam && earlyLead && !singleJokerLead) score -= 8;
+      if (isT && amDealerTeam && earlyLead && comp.type !== "single" && !jokerGroup) score += 12;
       candidates.push({ comp, score });
     }
   }
